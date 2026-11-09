@@ -486,78 +486,73 @@ function circle(x, y, r) {
   ctx.arc(x, y, r, 0, Math.PI * 2);
 }
 
+// The portal's void-orb effect (patch-gg.github.io/pixelfx, MIT, vendored in
+// vendor/pixelfx/). It's a pixel-art effect, rendered at its own small native
+// resolution into an offscreen canvas, then drawn onto the game's canvas
+// scaled up with nearest-neighbor sampling so it stays crisp and blocky
+// instead of blurring into the rest of the game's smooth vector look.
+//
+// Loaded with a dynamic import() rather than a static one so game.js can stay
+// a classic (non-module) script — a <script type="module"> stops attaching
+// its top-level declarations to window, which would silently break both the
+// trailer recorder (gEval() in trailer.js reaches into these as globals) and
+// quick console-based testing. portalFx stays null until the import resolves
+// (near-instant for a local file); drawPortal() just skips drawing until then.
+let portalFx = null;
+let portalFxFrame = null;
+let portalFxCanvas = null;
+let portalFxCtx = null;
+let portalFxImageData = null;
+let portalFxClear = null;
+let portalFxComposite = null;
+let PORTAL_FX_W = 0;
+let PORTAL_FX_H = 0;
+let PORTAL_FX_ORIGIN_X = 0;
+let PORTAL_FX_ORIGIN_Y = 0;
+let PORTAL_FX_SCALE = 1;
+
+(async () => {
+  const [{ createFrame, clearFrame, createFx, composite }, voidOrb] = await Promise.all([
+    import('./vendor/pixelfx/core/index.js'),
+    import('./vendor/pixelfx/fx/shadow/void-orb.js')
+  ]);
+  PORTAL_FX_W = voidOrb.meta.size[0];
+  PORTAL_FX_H = voidOrb.meta.size[1];
+  PORTAL_FX_ORIGIN_X = voidOrb.meta.origin[0];
+  PORTAL_FX_ORIGIN_Y = voidOrb.meta.origin[1];
+  PORTAL_FX_SCALE = (PORTAL_RADIUS * 4.4) / PORTAL_FX_W;
+
+  portalFxFrame = createFrame(PORTAL_FX_W, PORTAL_FX_H);
+  portalFxCanvas = document.createElement('canvas');
+  portalFxCanvas.width = PORTAL_FX_W;
+  portalFxCanvas.height = PORTAL_FX_H;
+  portalFxCtx = portalFxCanvas.getContext('2d');
+  portalFxImageData = portalFxCtx.createImageData(PORTAL_FX_W, PORTAL_FX_H);
+  portalFxClear = clearFrame;
+  portalFxComposite = composite;
+  portalFx = createFx(voidOrb, { x: PORTAL_FX_ORIGIN_X, y: PORTAL_FX_ORIGIN_Y, seed: 5 });
+})();
+
 function drawPortal() {
-  if (!portal) return;
+  if (!portal || !portalFx) return;
   const { px, py } = toPx(portal.x, portal.y);
-  const t = Date.now() / 1000;
-  const pull = absorb ? Math.min((Date.now() - absorb.startTime) / absorb.duration, 1) : 0;
-  const R = PORTAL_RADIUS * (1 + Math.sin(t * 3) * 0.04 + pull * 0.12);
-  const inner = R * 0.76;
 
+  portalFxClear(portalFxFrame);
+  portalFx.draw(portalFxFrame);
+  portalFxComposite(portalFxFrame, portalFxImageData.data, null);
+  portalFxCtx.putImageData(portalFxImageData, 0, 0);
+
+  const drawW = PORTAL_FX_W * PORTAL_FX_SCALE;
+  const drawH = PORTAL_FX_H * PORTAL_FX_SCALE;
   ctx.save();
-  ctx.translate(px, py);
-
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
-  circle(3, 4, R);
-  ctx.fill();
-
-  ctx.fillStyle = COLORS.portalRing;
-  circle(0, 0, R);
-  ctx.fill();
-
-  // studs around the rim, turning slowly
-  ctx.fillStyle = '#ffffff';
-  for (let k = 0; k < 8; k++) {
-    const a = t * 0.6 + (k / 8) * Math.PI * 2;
-    circle(Math.cos(a) * (R + inner) / 2, Math.sin(a) * (R + inner) / 2, R * 0.06);
-    ctx.fill();
-  }
-
-  // the swirl: four blue arms spinning inside a dark well
-  ctx.save();
-  circle(0, 0, inner);
-  ctx.clip();
-  ctx.fillStyle = COLORS.ink;
-  ctx.fillRect(-inner, -inner, inner * 2, inner * 2);
-  ctx.rotate(-t * 2.4 - pull * 6);
-  const arms = COLORS.portalArms;
-  ctx.lineCap = 'round';
-  ctx.lineWidth = inner * 0.24;
-  for (let k = 0; k < arms.length; k++) {
-    const base = (k / arms.length) * Math.PI * 2;
-    ctx.strokeStyle = arms[k];
-    ctx.beginPath();
-    for (let s = 0; s <= 1.0001; s += 0.05) {
-      const r = inner * (0.14 + 0.95 * s);
-      const a = base + s * 2.4;
-      if (s === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    }
-    ctx.stroke();
-  }
-  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, inner * 0.32);
-  core.addColorStop(0, COLORS.ink);
-  core.addColorStop(0.7, 'rgba(59, 42, 74, 0.9)');
-  core.addColorStop(1, 'rgba(59, 42, 74, 0)');
-  ctx.fillStyle = core;
-  circle(0, 0, inner * 0.32);
-  ctx.fill();
-  ctx.restore();
-
-  ctx.strokeStyle = COLORS.ink;
-  ctx.lineWidth = 3;
-  circle(0, 0, inner);
-  ctx.stroke();
-  circle(0, 0, R);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.arc(0, 0, R * 0.88, Math.PI * 1.1, Math.PI * 1.4);
-  ctx.stroke();
-
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    portalFxCanvas,
+    px - PORTAL_FX_ORIGIN_X * PORTAL_FX_SCALE,
+    py - PORTAL_FX_ORIGIN_Y * PORTAL_FX_SCALE,
+    drawW,
+    drawH
+  );
   ctx.restore();
 }
 
@@ -1309,6 +1304,7 @@ let lastTime = performance.now();
 function loop(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
+  if (portalFx) portalFx.update(dt);
   update(dt);
   render();
   requestAnimationFrame(loop);
