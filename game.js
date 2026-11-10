@@ -486,73 +486,29 @@ function circle(x, y, r) {
   ctx.arc(x, y, r, 0, Math.PI * 2);
 }
 
-// The portal's void-orb effect (patch-gg.github.io/pixelfx, MIT, vendored in
-// vendor/pixelfx/). It's a pixel-art effect, rendered at its own small native
-// resolution into an offscreen canvas, then drawn onto the game's canvas
-// scaled up with nearest-neighbor sampling so it stays crisp and blocky
-// instead of blurring into the rest of the game's smooth vector look.
-//
-// Loaded with a dynamic import() rather than a static one so game.js can stay
-// a classic (non-module) script — a <script type="module"> stops attaching
-// its top-level declarations to window, which would silently break both the
-// trailer recorder (gEval() in trailer.js reaches into these as globals) and
-// quick console-based testing. portalFx stays null until the import resolves
-// (near-instant for a local file); drawPortal() just skips drawing until then.
-let portalFx = null;
-let portalFxFrame = null;
-let portalFxCanvas = null;
-let portalFxCtx = null;
-let portalFxImageData = null;
-let portalFxClear = null;
-let portalFxComposite = null;
-let PORTAL_FX_W = 0;
-let PORTAL_FX_H = 0;
-let PORTAL_FX_ORIGIN_X = 0;
-let PORTAL_FX_ORIGIN_Y = 0;
-let PORTAL_FX_SCALE = 1;
-
-(async () => {
-  const [{ createFrame, clearFrame, createFx, composite }, voidOrb] = await Promise.all([
-    import('./vendor/pixelfx/core/index.js'),
-    import('./vendor/pixelfx/fx/shadow/void-orb.js')
-  ]);
-  PORTAL_FX_W = voidOrb.meta.size[0];
-  PORTAL_FX_H = voidOrb.meta.size[1];
-  PORTAL_FX_ORIGIN_X = voidOrb.meta.origin[0];
-  PORTAL_FX_ORIGIN_Y = voidOrb.meta.origin[1];
-  PORTAL_FX_SCALE = (PORTAL_RADIUS * 4.4) / PORTAL_FX_W;
-
-  portalFxFrame = createFrame(PORTAL_FX_W, PORTAL_FX_H);
-  portalFxCanvas = document.createElement('canvas');
-  portalFxCanvas.width = PORTAL_FX_W;
-  portalFxCanvas.height = PORTAL_FX_H;
-  portalFxCtx = portalFxCanvas.getContext('2d');
-  portalFxImageData = portalFxCtx.createImageData(PORTAL_FX_W, PORTAL_FX_H);
-  portalFxClear = clearFrame;
-  portalFxComposite = composite;
-  portalFx = createFx(voidOrb, { x: PORTAL_FX_ORIGIN_X, y: PORTAL_FX_ORIGIN_Y, seed: 5 });
-})();
+// Hand-drawn portal and cube art (assets/portal.png, assets/cube.png),
+// replacing the earlier procedural canvas drawing and the pixelfx void-orb
+// effect. Images load async; everything that draws them checks .complete
+// first and simply skips a frame or two at startup rather than erroring.
+const portalImg = new Image();
+portalImg.src = 'assets/portal.png';
+const cubeImg = new Image();
+cubeImg.src = 'assets/cube.png';
 
 function drawPortal() {
-  if (!portal || !portalFx) return;
+  if (!portal || !portalImg.complete) return;
   const { px, py } = toPx(portal.x, portal.y);
+  const t = Date.now() / 1000;
+  const pull = absorb ? Math.min((Date.now() - absorb.startTime) / absorb.duration, 1) : 0;
+  // the art itself is static, so a slow spin and a light pulse keep it
+  // feeling alive without redrawing anything
+  const scale = 1 + Math.sin(t * 3) * 0.04 + pull * 0.12;
+  const size = PORTAL_RADIUS * 2 * scale;
 
-  portalFxClear(portalFxFrame);
-  portalFx.draw(portalFxFrame);
-  portalFxComposite(portalFxFrame, portalFxImageData.data, null);
-  portalFxCtx.putImageData(portalFxImageData, 0, 0);
-
-  const drawW = PORTAL_FX_W * PORTAL_FX_SCALE;
-  const drawH = PORTAL_FX_H * PORTAL_FX_SCALE;
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(
-    portalFxCanvas,
-    px - PORTAL_FX_ORIGIN_X * PORTAL_FX_SCALE,
-    py - PORTAL_FX_ORIGIN_Y * PORTAL_FX_SCALE,
-    drawW,
-    drawH
-  );
+  ctx.translate(px, py);
+  ctx.rotate(t * 0.6 + pull * 3);
+  ctx.drawImage(portalImg, -size / 2, -size / 2, size, size);
   ctx.restore();
 }
 
@@ -625,22 +581,15 @@ function drawCube() {
   roundRectPath(-s / 2 + 3, -s / 2 + 4, s, s, r);
   ctx.fill();
 
-  ctx.fillStyle = '#ffafcc';
-  roundRectPath(-s / 2, -s / 2, s, s, r);
-  ctx.fill();
-
-  ctx.fillStyle = '#ffc8dd';
-  roundRectPath(-s / 2 + s * 0.12, -s / 2 + s * 0.12, s * 0.76, s * 0.5, r * 0.7);
-  ctx.fill();
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  roundRectPath(-s / 2 + s * 0.16, -s / 2 + s * 0.12, s * 0.2, s * 0.08, s * 0.04);
-  ctx.fill();
-
-  ctx.lineWidth = Math.max(2, s * 0.08);
-  ctx.strokeStyle = '#3b2a4a';
-  roundRectPath(-s / 2, -s / 2, s, s, r);
-  ctx.stroke();
+  if (cubeImg.complete) {
+    ctx.drawImage(cubeImg, -s / 2, -s / 2, s, s);
+  } else {
+    // art not loaded yet (first frame or two) — a plain fallback so the
+    // cube is never invisible
+    ctx.fillStyle = '#ffafcc';
+    roundRectPath(-s / 2, -s / 2, s, s, r);
+    ctx.fill();
+  }
 
   const mood = absorb ? 'happy' : (running || failed) ? 'scared' : 'idle';
   drawCubeFace(s, mood);
@@ -1304,7 +1253,6 @@ let lastTime = performance.now();
 function loop(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
-  if (portalFx) portalFx.update(dt);
   update(dt);
   render();
   requestAnimationFrame(loop);
