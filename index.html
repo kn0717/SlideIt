@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=STIX+Two+Text:ital,wght@0,400;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=cute-6">
+<link rel="stylesheet" href="style.css?v=cute-12">
 </head>
 <body>
   <div class="scene">
@@ -25,7 +25,7 @@
               <path class="mute" d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>
             </svg>
           </button>
-          <div class="round-badge">Level <span id="roundNum">1</span></div>
+          <div class="round-badge" id="roundBadge">Level <span id="roundNum">1</span></div>
         </div>
       </div>
 
@@ -36,6 +36,19 @@
         <input type="text" id="eqInput" name="eqInput" placeholder="0.2x^2 - 3" autocomplete="off" spellcheck="false" />
       </label>
       <div class="eq-preview" id="eqPreview" aria-live="polite"></div>
+
+      <div class="quick-insert" aria-label="Insert into equation">
+        <button type="button" data-insert="x^2">x²</button>
+        <button type="button" data-insert="sqrt()" data-cursor="-1">√</button>
+        <button type="button" data-insert="sin()" data-cursor="-1">sin</button>
+        <button type="button" data-insert="cos()" data-cursor="-1">cos</button>
+        <button type="button" data-insert="pi">π</button>
+      </div>
+
+      <div class="streak-row" id="streakRow" title="Consecutive first-try clears">
+        🔥 <span id="streakNum">0</span> streak
+        <span id="bestStreakNote"></span>
+      </div>
 
       <div class="actions">
         <button id="startBtn" class="game-btn game-btn--primary">Start</button>
@@ -92,6 +105,8 @@
 
         <nav class="menu-buttons" aria-label="Main menu">
           <button id="newGameBtn" class="game-btn game-btn--primary">New game</button>
+          <button id="dailyBtn" class="game-btn game-btn--primary">Daily challenge</button>
+          <button id="skinsBtn" class="game-btn game-btn--secondary">Skins</button>
           <button id="creditsBtn" class="game-btn game-btn--secondary">Credits</button>
           <button id="quitBtn" class="game-btn game-btn--secondary">Quit</button>
         </nav>
@@ -124,6 +139,15 @@
         </div>
       </div>
 
+      <div class="menu-sheet" id="skinsSheet" hidden>
+        <div class="card sheet-card" role="dialog" aria-modal="true" aria-labelledby="skinsTitle">
+          <h2 class="sheet-title" id="skinsTitle">Skins</h2>
+          <p class="sheet-text">Unlocked by playing — win streaks and the daily challenge.</p>
+          <div class="skin-grid" id="skinGrid"></div>
+          <button class="game-btn game-btn--secondary game-btn--wide" data-close-sheet>Back</button>
+        </div>
+      </div>
+
       <div class="menu-sheet" id="quitSheet" hidden>
         <div class="card sheet-card" role="dialog" aria-modal="true" aria-labelledby="quitTitle">
           <h2 class="sheet-title" id="quitTitle">Thanks for playing!</h2>
@@ -133,6 +157,6 @@
       </div>
     </div>
   </div>
-  <script src="game.js?v=cute-6"></script>
+  <script src="game.js?v=cute-12"></script>
 </body>
 </html>

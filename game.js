@@ -39,6 +39,26 @@ const startBtn = document.getElementById('startBtn');
 const resetBtn = document.getElementById('resetBtn');
 const statusMsg = document.getElementById('statusMsg');
 const roundNumEl = document.getElementById('roundNum');
+const roundBadgeEl = document.getElementById('roundBadge');
+const streakNumEl = document.getElementById('streakNum');
+const bestStreakNoteEl = document.getElementById('bestStreakNote');
+
+function updateRoundBadge() {
+  if (dailyMode) {
+    roundBadgeEl.textContent = 'Daily challenge';
+    return;
+  }
+  // rebuild around the same <span id="roundNum"> node (detached and
+  // reattached, not recreated) so roundNumEl stays a valid reference
+  roundBadgeEl.textContent = '';
+  roundBadgeEl.append('Level ', roundNumEl);
+  roundNumEl.textContent = round;
+}
+
+function updateStreakUI() {
+  streakNumEl.textContent = streak;
+  bestStreakNoteEl.textContent = bestStreak > streak ? `(best ${bestStreak})` : '';
+}
 
 const GRID_MIN = -1000;
 const GRID_MAX = 1000;
@@ -47,6 +67,22 @@ const PX = 32; // pixels per unit, constant regardless of pan
 // camera center, in world units (where the view is currently looking)
 let camX = 0;
 let camY = 0;
+// follows the cube automatically while it's sliding; a manual drag during a
+// run switches it off until the next level, so the player always keeps control
+let autoFollow = true;
+
+// a seedable RNG swapped in for Daily Challenge so everyone gets the same
+// level; ordinary play keeps using Math.random() via this same reference
+function mulberry32(seed) {
+  return function () {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rng = Math.random;
 
 function toPx(x, y) {
   return {
@@ -64,6 +100,29 @@ function toWorld(px, py) {
 
 let round = 1;
 let equationFn = null;
+let parLen = 0; // this level's "par" equation length, set by newLevel()
+let dailyMode = false;
+
+function loadNum(key, fallback) {
+  try {
+    const v = parseInt(localStorage.getItem(key), 10);
+    return Number.isFinite(v) ? v : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+function saveNum(key, v) {
+  try {
+    localStorage.setItem(key, String(v));
+  } catch (e) {
+    // storage blocked: just won't persist
+  }
+}
+
+let streak = 0;
+let bestStreak = loadNum('slideit-best-streak', 0);
+let levelRetried = false; // true once Reset/Try again has touched the current level
+let dailyWins = loadNum('slideit-daily-wins', 0);
 let running = false;
 let ball = null;
 let portal = null;
@@ -508,6 +567,7 @@ function drawPortal() {
   ctx.save();
   ctx.translate(px, py);
   ctx.rotate(t * 0.6 + pull * 3);
+  if (selectedSkinHue) ctx.filter = `hue-rotate(${selectedSkinHue}deg)`;
   ctx.drawImage(portalImg, -size / 2, -size / 2, size, size);
   ctx.restore();
 }
@@ -582,7 +642,14 @@ function drawCube() {
   ctx.fill();
 
   if (cubeImg.complete) {
+    if (selectedSkinHue) ctx.filter = `hue-rotate(${selectedSkinHue}deg)`;
     ctx.drawImage(cubeImg, -s / 2, -s / 2, s, s);
+    ctx.filter = 'none';
+    // a consistent ink border around the image itself, on top of whatever
+    // border the art may or may not already have baked in
+    ctx.lineWidth = Math.max(2, s * 0.06);
+    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeRect(-s / 2, -s / 2, s, s);
   } else {
     // art not loaded yet (first frame or two) — a plain fallback so the
     // cube is never invisible
@@ -803,6 +870,10 @@ const sound = (() => {
     unlock() {
       if (enabled) audio();
     },
+    // exposed so the background-music module can share this same
+    // AudioContext/master gain, instead of opening a second one
+    _tone: tone,
+    _audio: audio,
     type() {
       noise({ dur: 0.025, gain: 0.07, highpass: 3000 });
       tone({ freq: 2300 + Math.random() * 500, dur: 0.03, gain: 0.025 });
@@ -832,6 +903,49 @@ const sound = (() => {
     },
     fall() {
       tone({ freq: 1000, to: 260, dur: 0.75, gain: 0.05 });
+    }
+  };
+})();
+
+// ---------- Background music ----------
+// a slow, quiet chord loop, synthesised the same way as the SFX (long sine
+// pads instead of short blips) — plays continuously once unlocked, through
+// the sound module's own AudioContext so the one mute toggle covers both
+const music = (() => {
+  // four soft chords (MIDI note numbers), each held for one bar — a gentle
+  // i-vi-iv-vi loop in A minor, nothing fancier than that
+  const CHORDS = [
+    [45, 52, 57], // Am
+    [43, 50, 55], // G
+    [41, 48, 53], // F
+    [43, 50, 57]  // G(add6)-ish, keeps it from feeling too resolved
+  ];
+  const BAR = 4.4;
+  let playing = false;
+  let timer = null;
+  let step = 0;
+
+  function playBar() {
+    if (!sound.enabled) {
+      playing = false;
+      return;
+    }
+    for (const midi of CHORDS[step % CHORDS.length]) {
+      sound._tone({ freq: 440 * 2 ** ((midi - 69) / 12), dur: BAR * 0.92, gain: 0.03, type: 'sine', attack: 0.9 });
+    }
+    step += 1;
+    timer = setTimeout(playBar, BAR * 1000);
+  }
+
+  return {
+    start() {
+      if (playing || !sound.enabled) return;
+      playing = true;
+      playBar();
+    },
+    stop() {
+      playing = false;
+      clearTimeout(timer);
     }
   };
 })();
@@ -877,8 +991,29 @@ function landingSquash() {
   return Math.sin(k * Math.PI) * 0.24 * (1 - k * 0.6);
 }
 
+// forbidden circles the curve must avoid; drawn under the curve so the line
+// crossing through one still looks like a clear rule violation, not a secret
+function drawHazards() {
+  if (!level || !level.hazards) return;
+  for (const hz of level.hazards) {
+    const { px, py } = toPx(hz.x, hz.y);
+    const r = hz.r * PX;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(214, 61, 61, 0.2)';
+    ctx.fill();
+    ctx.setLineDash([7, 6]);
+    ctx.strokeStyle = 'rgba(176, 42, 42, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function render() {
   drawGrid();
+  drawHazards();
   drawCurve();
   drawTrail();
   drawPortal();
@@ -888,7 +1023,7 @@ function render() {
 
 // ---------- Round setup ----------
 function randRange(min, max) {
-  return Math.random() * (max - min) + min;
+  return rng() * (max - min) + min;
 }
 
 // the current level's fixed start/portal positions, kept across retries
@@ -949,6 +1084,53 @@ function pickStart(b) {
   return { x, y };
 }
 
+// forbidden circles the curve can't pass through — introduced from round 2
+// onward, more of them as the round number climbs. Each one is centered
+// *on* the straight line between start and portal (with a small sideways
+// jitter, not dead-center every time), so the straight-line "obvious"
+// equation is always actually blocked by it and solving the level means
+// bending a real curve around it — a hazard placed off to the side would
+// just be decoration nothing ever has to react to.
+function placeHazards(b, start, portalX, portalY) {
+  const roundNum = typeof round === 'number' ? round : 4; // Daily Challenge: moderate
+  if (roundNum < 2) return [];
+  const count = roundNum >= 8 ? 2 : 1;
+  const hazards = [];
+  const dx = portalX - start.x;
+  const dy = portalY - start.y;
+  const pathLen = Math.hypot(dx, dy) || 1;
+  const nx = -dy / pathLen;
+  const ny = dx / pathLen;
+  for (let n = 0; n < count; n++) {
+    for (let tries = 0; tries < 60; tries++) {
+      const t = randRange(0.3, 0.7); // along the path, away from both ends
+      const r = randRange(1, 1.6);
+      const offset = randRange(-r * 0.6, r * 0.6); // a bit off-center, not always dead on the line
+      const hx = start.x + dx * t + nx * offset;
+      const hy = start.y + dy * t + ny * offset;
+      const clearOf = (x, y, pad) => Math.hypot(hx - x, hy - y) > r + pad;
+      if (clearOf(start.x, start.y, 2.2) && clearOf(portalX, portalY, 2.2) &&
+          hazards.every((h) => Math.hypot(hx - h.x, hy - h.y) > r + h.r + 1) &&
+          !isUnderPanel(hx, hy, r * PX)) {
+        hazards.push({ x: hx, y: hy, r });
+        break;
+      }
+    }
+  }
+  return hazards;
+}
+
+// the shortest straight-line equation that would connect the start to the
+// portal, as a rough "par" to beat — not a real solver, just a yardstick so
+// a win can say whether your equation was simpler or fancier than it needed
+// to be
+function computePar(startX, startY, portalX, portalY) {
+  const m = (portalY - startY) / (portalX - startX);
+  const b = startY - m * startX;
+  const text = `${m.toFixed(1)}x ${b >= 0 ? '+' : '-'} ${Math.abs(b).toFixed(1)}`;
+  return text.replace(/\s+/g, '').length;
+}
+
 function newLevel() {
   const b = playBounds();
   const start = pickStart(b);
@@ -965,6 +1147,8 @@ function newLevel() {
     const portalX = start.x > 0 ? -b.portalX : b.portalX;
     best = { startX: start.x, startY: start.y, portalX, portalY: start.y - PORTAL_HEADROOM - 1 };
   }
+  best.hazards = placeHazards(b, { x: best.startX, y: best.startY }, best.portalX, best.portalY);
+  parLen = computePar(best.startX, best.startY, best.portalX, best.portalY);
   level = best;
 }
 
@@ -983,6 +1167,7 @@ function beginLevel(message, keepEquation = false) {
   equationText = '';
   trail = [];
   landedAt = 0;
+  autoFollow = true;
   updateEqPreview();
   eqInput.disabled = false;
   startBtn.disabled = false;
@@ -995,12 +1180,13 @@ function beginLevel(message, keepEquation = false) {
   runTime = 0;
 
   statusMsg.textContent = message;
-  roundNumEl.textContent = round;
+  updateRoundBadge();
   render();
 }
 
 // a brand new layout (first load and after "Next level")
 function setupRound() {
+  levelRetried = false;
   newLevel();
   beginLevel('Enter an equation and press Start');
 }
@@ -1008,6 +1194,7 @@ function setupRound() {
 // same start and portal: used by Reset and "Try again". The last equation
 // stays in the box so it can be tweaked instead of retyped.
 function retryLevel() {
+  levelRetried = true;
   beginLevel('Same level. Adjust your equation and press Start', true);
   try {
     equationFn = compileEquation(eqInput.value);
@@ -1147,6 +1334,24 @@ function checkPortal() {
   absorb = { startTime: Date.now(), duration: 550, pose };
   sound.portal();
   resetBtn.disabled = true;
+
+  // a win only counts toward the streak if the level was solved first try
+  if (levelRetried) {
+    streak = 0;
+  } else {
+    streak += 1;
+    if (streak > bestStreak) {
+      bestStreak = streak;
+      saveNum('slideit-best-streak', bestStreak);
+    }
+  }
+  updateStreakUI();
+
+  if (dailyMode) {
+    dailyWins += 1;
+    saveNum('slideit-daily-wins', dailyWins);
+  }
+
   resultTimer = setTimeout(() => showResult(true), absorb.duration + 250);
 }
 
@@ -1219,14 +1424,25 @@ const resultText = document.getElementById('resultText');
 const resultPrimary = document.getElementById('resultPrimary');
 let resultSuccess = false;
 
+// a rough par comparison: not "right" or "wrong", just whether the typed
+// equation was shorter or longer than the straight line that would do
+function parNote() {
+  const len = equationText.replace(/\s+/g, '').replace(/^y=/i, '').length;
+  if (len <= parLen) return ` Par: ${parLen} chars — yours: ${len} (at or under par!)`;
+  return ` Par: ${parLen} chars — yours: ${len} (${len - parLen} over par).`;
+}
+
 function showResult(success, reason) {
   resultSuccess = success;
   resultEl.classList.toggle('is-success', success);
   resultTitle.textContent = success ? 'Well done!' : 'So close!';
-  resultText.textContent = success
-    ? `Level ${round} cleared! The cube made it into the portal.`
-    : `${reason} Try a different equation.`;
-  resultPrimary.textContent = success ? 'Next level' : 'Try again';
+  if (success) {
+    const place = dailyMode ? 'Daily Challenge' : `Level ${round}`;
+    resultText.textContent = `${place} cleared! The cube made it into the portal.` + parNote();
+  } else {
+    resultText.textContent = `${reason} Try a different equation.`;
+  }
+  resultPrimary.textContent = success ? (dailyMode ? 'Back to menu' : 'Next level') : 'Try again';
   resultEl.hidden = false;
   resultPrimary.focus();
   if (success) sound.win();
@@ -1238,6 +1454,13 @@ function hideResult() {
 }
 
 resultPrimary.addEventListener('click', () => {
+  if (resultSuccess && dailyMode) {
+    hideResult();
+    dailyMode = false;
+    rng = Math.random;
+    startScreen.hidden = false;
+    return;
+  }
   if (resultSuccess) {
     round += 1;
     setupRound();
@@ -1248,23 +1471,59 @@ resultPrimary.addEventListener('click', () => {
   eqInput.setSelectionRange(eqInput.value.length, eqInput.value.length);
 });
 
+// eases the camera toward the cube while it's sliding, so the portal end of
+// a long curve scrolls into view without the player having to drag for it
+function followCamera(dt) {
+  if (!running || !autoFollow || !ball) return;
+  const k = 1 - Math.exp(-dt * 4);
+  camX += (ball.x - camX) * k;
+  camY += (ball.y - camY) * k;
+}
+
 // ---------- Main loop ----------
 let lastTime = performance.now();
 function loop(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
   update(dt);
+  followCamera(dt);
   render();
   requestAnimationFrame(loop);
 }
 
 // ---------- Events ----------
+// does the curve pass through any of this level's hazard circles? sampled
+// densely across each hazard's own x-range, since that's all that matters
+function curveHitsHazards() {
+  if (!level.hazards || !level.hazards.length) return false;
+  for (const hz of level.hazards) {
+    for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.1) {
+      let y;
+      try {
+        y = equationFn(x);
+      } catch (e) {
+        continue;
+      }
+      if (typeof y === 'number' && Number.isFinite(y) && Math.hypot(x - hz.x, y - hz.y) <= hz.r) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 startBtn.addEventListener('click', () => {
   try {
     equationFn = compileEquation(eqInput.value);
   } catch (e) {
     statusMsg.textContent = e.message;
     sound.lose();
+    return;
+  }
+  if (curveHitsHazards()) {
+    statusMsg.textContent = 'Your line passes through a hazard zone. Try a different equation.';
+    sound.lose();
+    equationFn = null;
     return;
   }
   equationText = eqInput.value;
@@ -1298,8 +1557,30 @@ function updateEqPreview() {
 }
 eqInput.addEventListener('input', updateEqPreview);
 
-// any button gets a soft click; the first gesture also unlocks audio
-document.addEventListener('pointerdown', () => sound.unlock(), { once: true });
+// quick-insert buttons: splice the snippet in at the cursor rather than
+// appending to the end, so inserting mid-equation (e.g. wrapping part of it
+// in sqrt()) works the way it looks like it should
+document.querySelectorAll('.quick-insert button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const snippet = btn.dataset.insert;
+    const cursorBack = btn.dataset.cursor ? parseInt(btn.dataset.cursor, 10) : 0;
+    const start = eqInput.selectionStart ?? eqInput.value.length;
+    const end = eqInput.selectionEnd ?? eqInput.value.length;
+    eqInput.value = eqInput.value.slice(0, start) + snippet + eqInput.value.slice(end);
+    const caret = start + snippet.length + cursorBack;
+    eqInput.setSelectionRange(caret, caret);
+    eqInput.focus();
+    updateEqPreview();
+    sound.type();
+  });
+});
+
+// any button gets a soft click; the first gesture also unlocks audio and
+// starts the background music
+document.addEventListener('pointerdown', () => {
+  sound.unlock();
+  music.start();
+}, { once: true });
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('button');
   if (btn && btn !== startBtn && btn !== soundToggle) sound.click();
@@ -1313,20 +1594,81 @@ function syncSoundToggle() {
 soundToggle.addEventListener('click', () => {
   sound.toggle();
   syncSoundToggle();
+  if (sound.enabled) music.start();
+  else music.stop();
 });
 syncSoundToggle();
 
 // ---------- Main menu ----------
 const startScreen = document.getElementById('startScreen');
-document.getElementById('newGameBtn').addEventListener('click', () => {
-  round = 1;
-  setupRound();
+function enterGame() {
   startScreen.classList.add('is-leaving');
   setTimeout(() => {
     startScreen.hidden = true;
     startScreen.classList.remove('is-leaving');
     eqInput.focus();
   }, 250);
+}
+
+document.getElementById('newGameBtn').addEventListener('click', () => {
+  dailyMode = false;
+  rng = Math.random;
+  round = 1;
+  setupRound();
+  enterGame();
+});
+
+// the same level for everyone, every day: today's date becomes the seed, so
+// the usual Math.random() is swapped for a seeded one just for this round
+document.getElementById('dailyBtn').addEventListener('click', () => {
+  const d = new Date();
+  const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+  rng = mulberry32(seed);
+  dailyMode = true;
+  setupRound();
+  enterGame();
+});
+
+// ---------- Skins ----------
+// recolours of the same two images (a CSS hue-rotate, applied at draw time)
+// rather than separate art — unlocked by playing, not bought
+const SKINS = [
+  { id: 'classic', name: 'Classic', hue: 0, reqText: 'Always available', unlocked: () => true },
+  { id: 'dusk', name: 'Dusk', hue: 120, reqText: 'Reach a streak of 3', unlocked: () => bestStreak >= 3 },
+  { id: 'ocean', name: 'Ocean', hue: 200, reqText: 'Clear a Daily Challenge', unlocked: () => dailyWins >= 1 },
+  { id: 'royal', name: 'Royal', hue: 280, reqText: 'Reach a streak of 10', unlocked: () => bestStreak >= 10 }
+];
+let selectedSkinHue = loadNum('slideit-skin-hue', 0);
+
+function renderSkinGrid() {
+  const grid = document.getElementById('skinGrid');
+  grid.innerHTML = '';
+  for (const skin of SKINS) {
+    const unlocked = skin.unlocked();
+    const el = document.createElement('div');
+    el.className = 'skin-swatch';
+    el.dataset.locked = String(!unlocked);
+    el.dataset.selected = String(unlocked && selectedSkinHue === skin.hue);
+    el.innerHTML = `
+      <img src="assets/cube.png" alt="" style="filter: hue-rotate(${skin.hue}deg)">
+      <span class="skin-name">${skin.name}</span>
+      <span class="skin-req">${unlocked ? (selectedSkinHue === skin.hue ? 'Selected' : 'Tap to wear') : skin.reqText}</span>
+    `;
+    if (unlocked) {
+      el.addEventListener('click', () => {
+        selectedSkinHue = skin.hue;
+        saveNum('slideit-skin-hue', selectedSkinHue);
+        sound.click();
+        renderSkinGrid();
+      });
+    }
+    grid.appendChild(el);
+  }
+}
+
+document.getElementById('skinsBtn').addEventListener('click', () => {
+  renderSkinGrid();
+  openSheet('skinsSheet');
 });
 
 function openSheet(id) {
@@ -1357,6 +1699,7 @@ let dragStart = null; // { px, py, camX, camY }
 
 canvas.addEventListener('mousedown', (e) => {
   dragging = true;
+  autoFollow = false; // a manual drag takes over from the camera until the next level
   const rect = canvas.getBoundingClientRect();
   dragStart = {
     px: (e.clientX - rect.left) * (viewW / rect.width),
@@ -1386,6 +1729,7 @@ window.addEventListener('mouseup', () => {
 canvas.addEventListener('touchstart', (e) => {
   const t = e.touches[0];
   dragging = true;
+  autoFollow = false;
   const rect = canvas.getBoundingClientRect();
   dragStart = {
     px: (t.clientX - rect.left) * (viewW / rect.width),
@@ -1411,5 +1755,6 @@ canvas.addEventListener('touchend', () => {
 });
 
 // ---------- Init ----------
+updateStreakUI();
 setupRound();
 requestAnimationFrame(loop);
