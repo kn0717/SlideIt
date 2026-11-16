@@ -559,14 +559,17 @@ function drawPortal() {
   const { px, py } = toPx(portal.x, portal.y);
   const t = Date.now() / 1000;
   const pull = absorb ? Math.min((Date.now() - absorb.startTime) / absorb.duration, 1) : 0;
-  // the art itself is static, so a slow spin and a light pulse keep it
-  // feeling alive without redrawing anything
+  // a light pulse keeps it feeling alive without redrawing anything
   const scale = 1 + Math.sin(t * 3) * 0.04 + pull * 0.12;
   const size = PORTAL_RADIUS * 2 * scale;
+  // the art's dark "mouth" naturally sits on its right side; mirrored
+  // whenever the cube is to the portal's left, so it always faces the cube
+  // rather than spinning past it
+  const faceLeft = ball && ball.x < portal.x;
 
   ctx.save();
   ctx.translate(px, py);
-  ctx.rotate(t * 0.6 + pull * 3);
+  if (faceLeft) ctx.scale(-1, 1);
   if (selectedSkinHue) ctx.filter = `hue-rotate(${selectedSkinHue}deg)`;
   ctx.drawImage(portalImg, -size / 2, -size / 2, size, size);
   ctx.restore();
