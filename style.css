@@ -1,17 +1,19 @@
-/* Palette: thistle #cdb4db, petal #ffc8dd, baby pink #ffafcc, icy blue
-   #bde0fe and sky blue #a2d2ff, drawn in a deep thistle ink. Pink paper, pink
-   for the thing to press, thistle for quiet details, blue for the portal. */
+/* Palette: soft blush #ffe5ec, pastel pink #ffc2d1, cherry blossom #ffb3c6,
+   cotton candy #ff8fab and petal rouge #fb6f92 — one pink ramp from palest
+   paper to the deepest accent, drawn in a deep ink. Blue is the portal's
+   alone now, not the UI's. */
 :root {
-  --paper: #ffeef4;
+  --paper: #ffe5ec;
   --card: #ffffff;
-  --pink: #ffafcc;
-  --petal: #ffc8dd;
-  --petal-soft: #ffe6ef;
-  --thistle: #cdb4db;
-  --thistle-deep: #b497c9;
+  --pink: #ff8fab;
+  --petal: #ffb3c6;
+  --petal-soft: #ffc2d1;
+  --thistle: #ffc2d1;
+  --thistle-deep: #fb6f92;
   --ink: #3b2a4a;
   --ink-soft: #6b5a7b;
-  --ink-line: rgba(222, 110, 156, 0.2);
+  --ink-line: rgba(224, 70, 107, 0.32);
+  --ink-line-strong: rgba(179, 38, 74, 0.55);
   --ui: "Fredoka", sans-serif;
   --math: "STIX Two Text", "Times New Roman", serif;
 }
@@ -78,11 +80,9 @@ canvas:active {
 }
 
 .panel-title {
-  font-weight: 700;
-  font-size: 1.45rem;
-  line-height: 1;
-  color: var(--ink);
-  letter-spacing: 0.01em;
+  display: block;
+  height: 30px;
+  width: auto;
 }
 
 .panel-meta {
@@ -97,7 +97,7 @@ canvas:active {
   font-weight: 600;
   font-size: 0.9rem;
   color: var(--ink);
-  background: var(--card);
+  background: var(--thistle);
   border: 2.5px solid var(--ink);
   border-radius: 999px;
 }
@@ -132,6 +132,41 @@ canvas:active {
   stroke-width: 2.2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.back-btn {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 5;
+  flex-shrink: 0;
+  padding: 7px 16px;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--ink);
+  background: var(--thistle);
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 var(--ink);
+  transition: transform 80ms ease;
+}
+
+.back-btn:hover {
+  transform: translateX(-2px);
+  background: var(--thistle-deep);
+  color: #ffffff;
+}
+
+.back-btn:active {
+  transform: translateY(3px);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+/* no point going "back" from the menu itself */
+.scene:has(#startScreen:not([hidden])) .back-btn {
+  display: none;
 }
 
 .sound-toggle .speaker {
@@ -238,55 +273,92 @@ canvas:active {
   white-space: nowrap;
 }
 
+/* a real stacked fraction: numerator over denominator with a bar between,
+   instead of a plain "/" */
+.eq-preview .frac,
+.math .frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.12em;
+  font-size: 0.9em;
+  line-height: 1.15;
+}
+
+.eq-preview .frac .num,
+.math .frac .num {
+  padding: 0 0.15em 0.08em;
+  border-bottom: 1.6px solid currentColor;
+}
+
+.eq-preview .frac .den,
+.math .frac .den {
+  padding: 0.08em 0.15em 0;
+}
+
+/* a real radical: the √ glyph plus an overline reaching across its argument,
+   instead of "sqrt(...)" */
+.eq-preview .radical,
+.math .radical {
+  display: inline-flex;
+  align-items: flex-start;
+}
+
+.eq-preview .radical-sign,
+.math .radical-sign {
+  transform: scaleY(1.05);
+  margin-right: 1px;
+}
+
+.eq-preview .radical-body,
+.math .radical-body {
+  border-top: 1.6px solid currentColor;
+  padding: 0 0.12em;
+  margin-top: 1px;
+}
+
 /* ---------- Chunky game buttons ---------- */
 
-/* ---------- Quick-insert and streak ---------- */
+/* ---------- Streak ---------- */
+/* a compact badge living in the panel-head row, left of the sound toggle —
+   just the flame and the number, no label */
 
-.quick-insert {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.streak-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 9px;
+  background: linear-gradient(135deg, var(--thistle-deep), var(--pink));
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 2px 0 var(--ink);
 }
 
-.quick-insert button {
-  padding: 4px 10px;
-  font-family: var(--math);
-  font-weight: 700;
-  font-size: 0.95rem;
-  color: var(--ink);
-  background: var(--card);
-  border: 2px solid var(--ink);
-  border-radius: 10px;
-  cursor: pointer;
-  transition: transform 80ms ease, background 80ms ease;
-}
-
-.quick-insert button:hover {
-  background: var(--petal-soft);
-  transform: translateY(-1px);
-}
-
-.quick-insert button:active {
-  transform: translateY(1px);
-}
-
-.streak-row {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+.streak-badge .fa-fire {
+  color: #fff3c4;
   font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--ink-soft);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
 }
 
-.streak-row #streakNum {
-  font-weight: 700;
-  color: var(--ink);
+.streak-badge #streakNum {
+  font-weight: 800;
+  font-size: 0.95rem;
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
 }
 
-#bestStreakNote {
-  color: var(--ink-soft);
-  opacity: 0.8;
+.streak-badge.is-bumped {
+  animation: streak-bump 420ms ease;
+}
+
+@keyframes streak-bump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.22) rotate(-4deg); }
+  65% { transform: scale(0.97) rotate(2deg); }
+  100% { transform: scale(1); }
 }
 
 .actions {
@@ -335,7 +407,8 @@ canvas:active {
 }
 
 .game-btn:focus-visible,
-.sound-toggle:focus-visible {
+.sound-toggle:focus-visible,
+.back-btn:focus-visible {
   outline: 3px dashed var(--thistle-deep);
   outline-offset: 4px;
 }
@@ -462,11 +535,15 @@ canvas:active {
   padding: clamp(16px, 4vh, 40px) clamp(20px, 4vw, 64px);
   overflow: hidden;
   background-color: var(--paper);
+  /* a thicker, darker line every 5 cells on top of the fine mesh, matching
+     the in-game canvas grid's minor/major rhythm */
   background-image:
+    linear-gradient(var(--ink-line-strong) 1.5px, transparent 1.5px),
+    linear-gradient(90deg, var(--ink-line-strong) 1.5px, transparent 1.5px),
     linear-gradient(var(--ink-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--ink-line) 1px, transparent 1px);
-  background-size: 32px 32px;
-  background-position: -1px -1px;
+  background-size: 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+  background-position: -1px -1px, -1px -1px, -1px -1px, -1px -1px;
 }
 
 .menu[hidden] {
@@ -498,21 +575,29 @@ canvas:active {
 
 .menu-title {
   margin: 0;
-  font-weight: 700;
-  font-size: clamp(2.6rem, min(5.4vw, 9vh), 4.6rem);
-  line-height: 0.95;
-  color: #ffffff;
-  -webkit-text-stroke: 3px var(--ink);
-  paint-order: stroke fill;
-  text-shadow: 0 6px 0 var(--ink);
+  line-height: 0;
+}
+
+.menu-title img {
+  display: block;
+  height: clamp(60px, min(10vw, 16vh), 110px);
+  width: auto;
 }
 
 .menu-tagline {
   margin: 0;
-  max-width: 22em;
-  font-size: 1.1rem;
-  line-height: 1.5;
-  color: var(--ink-soft);
+  line-height: 0;
+}
+
+.menu-tagline {
+  width: 100%;
+}
+
+.menu-tagline img {
+  display: block;
+  width: min(100%, 520px);
+  height: auto;
+  margin: 0 auto;
 }
 
 /* New Game and Daily Challenge are the two "main" buttons, each spanning
@@ -558,10 +643,6 @@ canvas:active {
   font-size: clamp(1.5rem, 3vh, 1.9rem);
 }
 
-.menu-buttons .game-btn--secondary:last-child {
-  grid-column: 1 / -1;
-}
-
 .menu-right {
   display: flex;
   flex-direction: column;
@@ -570,7 +651,7 @@ canvas:active {
   padding: 16px 18px 18px;
   background: var(--card);
   border: 2.5px solid var(--thistle-deep);
-  border-radius: 22px;
+  border-radius: 0;
   box-shadow: 0 5px 0 var(--thistle);
 }
 
@@ -581,8 +662,8 @@ canvas:active {
   overflow: hidden;
   aspect-ratio: 16 / 10;
   background: var(--paper);
-  border: 2.5px solid var(--thistle-deep);
-  border-radius: 14px;
+  border: none;
+  border-radius: 0;
 }
 
 .demo img {
@@ -592,8 +673,16 @@ canvas:active {
   object-fit: cover;
 }
 
+/* its own square-cornered box, same art-direction as the demo frame above it */
+.how-to-box {
+  padding: 12px 16px 14px;
+  background: var(--paper);
+  border: 2.5px solid var(--thistle-deep);
+  border-radius: 0;
+}
+
 .how-to-title {
-  margin: 0;
+  margin: 0 0 8px;
   font-size: 1.15rem;
   font-weight: 700;
 }
@@ -687,10 +776,68 @@ canvas:active {
   color: var(--ink-soft);
 }
 
+#skinsSheet .sheet-card {
+  width: min(1000px, 96vw);
+  max-height: 96dvh;
+  overflow: hidden;
+  padding: clamp(14px, 2.4vh, 26px) clamp(16px, 2.4vw, 30px);
+  gap: clamp(8px, 1.6vh, 14px);
+}
+
+#skinsSheet .sheet-title {
+  font-size: clamp(1.5rem, 3.4vh, 1.9rem);
+}
+
+#skinsSheet .sheet-text {
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+#skinGrid {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 1.2vh, 12px);
+}
+
+#skinGrid .skin-grid {
+  grid-template-columns: repeat(auto-fill, minmax(clamp(110px, 12vw, 140px), 1fr));
+  gap: 8px;
+}
+
+#skinsSheet .skin-swatch {
+  padding: 8px 6px;
+}
+
+#skinsSheet .skin-swatch img {
+  width: clamp(40px, 5vh, 56px);
+  height: clamp(40px, 5vh, 56px);
+}
+
+.skin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skin-section-title {
+  margin: 4px 0 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
 .skin-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.trail-preview {
+  display: block;
+  width: 48px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
 }
 
 .skin-swatch {
@@ -787,8 +934,8 @@ canvas:active {
   }
 
   .menu-mascot,
-  .menu-tagline {
-    display: none;
+  .menu-tagline img {
+    width: min(100%, 360px);
   }
 
   .menu-title {
@@ -818,10 +965,6 @@ canvas:active {
     padding-right: 6px;
     height: 54px;
     font-size: clamp(0.85rem, 3.4vw, 1.1rem);
-  }
-
-  .menu-buttons .game-btn--secondary:last-child {
-    grid-column: 1 / -1;
   }
 
   .menu-right {
@@ -858,7 +1001,7 @@ canvas:active {
 
 @media (max-width: 560px) {
   .panel {
-    top: 12px;
+    top: 52px;
     left: 12px;
     width: calc(100vw - 24px);
     padding: 14px;
@@ -866,5 +1009,12 @@ canvas:active {
 
   .panel-title {
     font-size: 1.25rem;
+  }
+
+  .back-btn {
+    top: 10px;
+    right: 10px;
+    padding: 5px 12px;
+    font-size: 0.85rem;
   }
 }

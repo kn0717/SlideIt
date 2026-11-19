@@ -1,22 +1,62 @@
+// ======================================================================
+// TABLE OF CONTENTS — find a section below by its "// ---------- X ----------"
+// banner (grep for "----------"). Sections run top to bottom in this order;
+// each note says what actually lives there so a change request can jump
+// straight to it without reading the rest of the file.
+//
+//  Setup              canvas/ctx, COLORS palette, resize, round & streak
+//                      badge DOM refs + updaters, world<->pixel conversions
+//  Equation parsing    compileEquation() — the typed string -> a callable fn
+//  Drawing             drawGrid()/drawAxisLabels() — the paper + grid lines
+//  Maths typesetting   parseMath()/typesetHTML()/drawMath() — turns the raw
+//                      equation into real fractions/radicals/exponents, for
+//                      both the HTML preview and the canvas curve label
+//  Curve               drawCurve() — the equation's line itself
+//  Portal & cube sizing PORTAL_RADIUS/CUBE_SIZE
+//  pixelfx             PFX loader, makePixelfxLayer()/stepPixelfxLayer(),
+//                      triggerBurst()/drawBurst() — the implosion effect
+//                      fired when the cube reaches the portal
+//  Cube                getCubePose(), drawCube(), drawCubeFace() — the
+//                      cube's position/tilt and its art + expression
+//  Sound               the `sound` module — every SFX (click, press, win...)
+//  Background music    the `music` module — the looping pad/bass/arp
+//  Juice               recordTrail()/drawTrail() — the black line trail
+//                      behind the sliding cube
+//  Landing squash       landingSquash() — the bounce right after touchdown
+//  Hazards              drawHazards() — the forbidden red circles
+//  Render                render() — the one place draw order is decided
+//  Round setup          newLevel()/placeHazards()/beginLevel()/setupRound()/
+//                      retryLevel() — building a level and starting it
+//  Physics              curveAt()/stepPhysics()/checkPortal()/update() —
+//                      falling, landing, sliding, winning
+//  Result pop-up         showResult()/hideResult() — the win/fail card
+//  Main loop            loop() — the single requestAnimationFrame driver
+//  Events                every addEventListener: Start/Reset, the equation
+//                      input, sound toggle
+//  Main menu             enterGame(), New game/Daily challenge buttons
+//  Skins                 SKINS list + renderSkinGrid() + the sheets (credits
+//                      etc.) open/close wiring
+//  Drag to pan           mouse/touch handlers that pan the camera
+//  Init                  the three calls that actually start the game
+// ======================================================================
+
 // ---------- Setup ----------
 const canvas = document.getElementById('graph');
 const ctx = canvas.getContext('2d');
 
+// a monochrome pink ramp — blush paper, pink-rouge accents, the portal
+// carrying the only blue in the whole game
 const COLORS = {
-  thistle: '#cdb4db',
-  thistleDeep: '#b497c9',
-  petal: '#ffc8dd',
-  pink: '#ffafcc',
-  icy: '#bde0fe',
-  sky: '#a2d2ff',
+  thistle: '#ffc2d1', // pastel-pink
+  thistleDeep: '#fb6f92', // petal-rouge
+  petal: '#ffb3c6', // cherry-blossom
+  pink: '#ff8fab', // cotton-candy
+  icy: '#bde0fe', // kept only for the cube's sweat-drop — a sweat drop reads as blue whatever the theme
   ink: '#3b2a4a',
   inkSoft: '#6b5a7b',
-  paper: '#ffeef4',
-  // a soft pink sheet with deeper pink grid lines
-  gridMinor: 'rgba(222, 110, 156, 0.16)',
-  gridMajor: 'rgba(200, 80, 135, 0.3)',
-  portalRing: '#a2d2ff',
-  portalArms: ['#a2d2ff', '#ffffff', '#6fa9e6', '#d3e9ff']
+  paper: '#ffe5ec', // soft-blush
+  gridMinor: 'rgba(224, 70, 107, 0.32)',
+  gridMajor: 'rgba(179, 38, 74, 0.55)'
 };
 
 // viewW/viewH are in CSS pixels; the backing store is scaled by the device
@@ -41,7 +81,7 @@ const statusMsg = document.getElementById('statusMsg');
 const roundNumEl = document.getElementById('roundNum');
 const roundBadgeEl = document.getElementById('roundBadge');
 const streakNumEl = document.getElementById('streakNum');
-const bestStreakNoteEl = document.getElementById('bestStreakNote');
+const streakBadgeEl = document.getElementById('streakBadge');
 
 function updateRoundBadge() {
   if (dailyMode) {
@@ -55,9 +95,18 @@ function updateRoundBadge() {
   roundNumEl.textContent = round;
 }
 
+// a little pop on the streak badge whenever the number actually grows, so a
+// win streak feels like it's building rather than just updating silently
+let lastShownStreak = 0;
 function updateStreakUI() {
+  streakBadgeEl.style.display = dailyMode ? 'none' : '';
+  if (streak > lastShownStreak) {
+    streakBadgeEl.classList.remove('is-bumped');
+    void streakBadgeEl.offsetWidth; // restart the animation even if it's still running
+    streakBadgeEl.classList.add('is-bumped');
+  }
+  lastShownStreak = streak;
   streakNumEl.textContent = streak;
-  bestStreakNoteEl.textContent = bestStreak > streak ? `(best ${bestStreak})` : '';
 }
 
 const GRID_MIN = -1000;
@@ -123,6 +172,7 @@ let streak = 0;
 let bestStreak = loadNum('slideit-best-streak', 0);
 let levelRetried = false; // true once Reset/Try again has touched the current level
 let dailyWins = loadNum('slideit-daily-wins', 0);
+let totalWins = loadNum('slideit-wins', 0);
 let running = false;
 let ball = null;
 let portal = null;
@@ -157,6 +207,11 @@ function compileEquation(raw) {
   const leftover = expr.replace(/#[A-I]#/g, '').match(/[a-z]*[a-wyz][a-z]*/i);
   if (leftover) {
     throw new Error(`"${leftover[0]}" isn't allowed. Use x, numbers and ${FN_LIST_TEXT}.`);
+  }
+  // a constant line (no x anywhere) is a degenerate answer — the cube has to
+  // actually slide along a curve, not sit on a flat shelf typed in blind
+  if (!/x/i.test(expr)) {
+    throw new Error('Your equation needs an x in it — a constant on its own won’t do.');
   }
   const bareFn = expr.match(/#([A-I])#(?!\s*\()/);
   if (bareFn) {
@@ -256,8 +311,10 @@ function drawGrid() {
     ctx.stroke();
   }
 
+  // major lines (every 5th) are drawn thicker as well as darker, so the grid
+  // reads as graph paper with a clear 5-unit rhythm instead of one flat mesh
   strokeGridLines((i) => i % 5 !== 0, COLORS.gridMinor, 1);
-  strokeGridLines((i) => i % 5 === 0 && i !== 0, COLORS.gridMajor, 1);
+  strokeGridLines((i) => i % 5 === 0 && i !== 0, COLORS.gridMajor, 2);
 
   // axes
   const origin = toPx(0, 0);
@@ -362,112 +419,341 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
 }
 
 // ---------- Maths typesetting ----------
-// Turns what the player typed ("0.2x^2 - 4") into runs of properly set
-// maths: italic x, raised exponents, a real minus sign, √ and π, implied
-// multiplication left implicit. Used for the label beside the curve and the
-// live preview under the input.
-const TYPESET_FNS = { sqrt: '√', sin: 'sin', cos: 'cos', tan: 'tan', abs: 'abs', log: 'log', pow: 'pow', min: 'min', max: 'max', pi: 'π' };
+// Turns what the player typed ("0.2x^2 - 4") into a small expression tree
+// (parseMath), then lays that tree out as real 2D maths rather than a flat
+// line of text: a fraction gets a numerator stacked over a denominator with
+// a bar between them, a square root gets an actual radical sign with an
+// overline reaching across its argument, and x^2 is a raised exponent — so
+// the player never sees a literal "/" or "^". Used for the live preview
+// under the input (as HTML, via typesetHTML) and the label drawn beside the
+// curve (on canvas, via drawMath).
+const TYPESET_FN_NAMES = ['sqrt', 'sin', 'cos', 'tan', 'abs', 'log', 'pow', 'min', 'max', 'pi'];
 
-function mathRuns(raw) {
-  const s = raw.trim().replace(/^y\s*=\s*/i, '').replace(/\*\*/g, '^').replace(/²/g, '^2').replace(/³/g, '^3');
-  const runs = [];
-  const push = (t, opts = {}) => runs.push({ t, it: !!opts.it, sup: !!opts.sup });
-  let prevOperand = false;
+function tokenizeMath(s) {
+  const tokens = [];
   let i = 0;
   while (i < s.length) {
     const ch = s[i];
     if (/\s/.test(ch)) { i++; continue; }
-    if (ch === '^') {
-      // exponent: a number, x, or a bracketed group
-      let j = i + 1;
-      let exp = '';
-      if (s[j] === '(') {
-        let depth = 0;
-        for (; j < s.length; j++) {
-          if (s[j] === '(') depth++;
-          if (s[j] === ')') depth--;
-          exp += s[j];
-          if (depth === 0) { j++; break; }
-        }
-        if (/^\([\d.x\-]+\)$/.test(exp)) exp = exp.slice(1, -1);
-      } else {
-        const m = s.slice(j).match(/^-?[\d.]+|^-?x/i);
-        exp = m ? m[0] : '';
-        j += exp.length;
-      }
-      for (const part of exp.replace(/-/g, '−').split(/(x)/i)) {
-        if (part) push(part, { sup: true, it: /^x$/i.test(part) });
-      }
-      i = j;
-      prevOperand = true;
+    if (/[0-9.]/.test(ch)) {
+      const m = s.slice(i).match(/^(\d+\.?\d*|\.\d+|\.)/);
+      tokens.push({ type: 'num', v: m[0] });
+      i += m[0].length;
       continue;
     }
-    if (ch === '*') { i++; continue; }
-    if (ch === '-' || ch === '+') {
-      if (prevOperand) push(ch === '-' ? ' − ' : ' + ');
-      else push(ch === '-' ? '−' : '');
-      prevOperand = false;
-      i++;
-      continue;
-    }
-    if (ch === '/') { push(' / '); prevOperand = false; i++; continue; }
     if (/[a-zπ]/i.test(ch)) {
       const word = s.slice(i).match(/^[a-zπ]+/i)[0].toLowerCase();
-      const fn = Object.keys(TYPESET_FNS).find((f) => word.startsWith(f));
-      if (fn) {
-        push(TYPESET_FNS[fn]);
-        i += fn.length;
-        prevOperand = fn === 'pi';
-        continue;
-      }
-      if (ch === 'π') { push('π'); i++; prevOperand = true; continue; }
-      push(ch, { it: true });
-      i++;
-      prevOperand = true;
+      const fn = TYPESET_FN_NAMES.find((f) => word.startsWith(f));
+      if (fn === 'pi') { tokens.push({ type: 'const', v: 'π' }); i += fn.length; continue; }
+      if (fn) { tokens.push({ type: 'func', name: fn }); i += fn.length; continue; }
+      if (ch === 'π') { tokens.push({ type: 'const', v: 'π' }); i++; continue; }
+      if (/x/i.test(ch)) { tokens.push({ type: 'var' }); i++; continue; }
+      i++; // not part of the whitelist the equation parser accepts
       continue;
     }
-    push(ch === ',' ? ', ' : ch);
-    prevOperand = ch !== '(' && ch !== ',';
+    if ('+-*/^(),'.includes(ch)) { tokens.push({ type: ch }); i++; continue; }
     i++;
   }
-  return runs;
+  return tokens;
+}
+
+// a small recursive-descent parser over the same grammar compileEquation()
+// accepts (+ - lowest, implicit/explicit * and / next, unary minus, ^
+// highest, right-associative) — built only to drive display, never evaluated
+function parseMath(raw) {
+  const s = raw.trim().replace(/^y\s*=\s*/i, '').replace(/\*\*/g, '^').replace(/²/g, '^2').replace(/³/g, '^3');
+  const tokens = tokenizeMath(s);
+  let pos = 0;
+  const at = (type) => tokens[pos] && tokens[pos].type === type;
+  const eat = () => tokens[pos++];
+  const startsFactor = (t) => t && (t.type === 'num' || t.type === 'var' || t.type === 'const' || t.type === 'func' || t.type === '(');
+
+  function parseExpr() {
+    let node = parseTerm();
+    while (at('+') || at('-')) {
+      const op = eat().type;
+      node = { t: op === '+' ? 'add' : 'sub', a: node, b: parseTerm() };
+    }
+    return node;
+  }
+  function parseTerm() {
+    let node = parseUnary();
+    for (;;) {
+      if (at('*')) { eat(); node = mulWith(node, parseUnary()); continue; }
+      if (at('/')) { eat(); node = { t: 'div', a: node, b: parseUnary() }; continue; }
+      if (startsFactor(tokens[pos])) { node = mulWith(node, parseUnary()); continue; }
+      break;
+    }
+    return node;
+  }
+  function mulWith(a, b) {
+    if (a.t === 'mul') { a.items.push(b); return a; }
+    return { t: 'mul', items: [a, b] };
+  }
+  function parseUnary() {
+    if (at('-')) { eat(); return { t: 'neg', a: parseUnary() }; }
+    if (at('+')) { eat(); return parseUnary(); }
+    return parsePow();
+  }
+  function parsePow() {
+    let node = parseAtom();
+    if (at('^')) { eat(); node = { t: 'pow', a: node, b: parseUnary() }; }
+    return node;
+  }
+  function parseAtom() {
+    const tok = tokens[pos];
+    if (!tok) return { t: 'num', v: '' };
+    if (tok.type === 'num') { eat(); return { t: 'num', v: tok.v }; }
+    if (tok.type === 'var') { eat(); return { t: 'var' }; }
+    if (tok.type === 'const') { eat(); return { t: 'const', v: tok.v }; }
+    if (tok.type === 'func') {
+      eat();
+      const args = [];
+      if (at('(')) {
+        eat();
+        if (!at(')')) {
+          args.push(parseExpr());
+          while (at(',')) { eat(); args.push(parseExpr()); }
+        }
+        if (at(')')) eat();
+      }
+      return { t: 'func', name: tok.name, args };
+    }
+    if (tok.type === '(') {
+      eat();
+      const inner = parseExpr();
+      if (at(')')) eat();
+      return { t: 'group', a: inner };
+    }
+    eat();
+    return { t: 'num', v: '' };
+  }
+  return parseExpr();
+}
+
+const unwrapGroup = (n) => (n && n.t === 'group' ? n.a : n);
+const FUNC_LABELS = { sin: 'sin', cos: 'cos', tan: 'tan', abs: 'abs', log: 'log', pow: 'pow', min: 'min', max: 'max' };
+
+// ---- HTML rendering (the live preview under the input) ----
+function escHTML(t) { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+function nodeToHTML(node, needsGroup) {
+  switch (node.t) {
+    case 'num': return escHTML(node.v);
+    case 'var': return '<i>x</i>';
+    case 'const': return node.v;
+    case 'neg': return '−' + nodeToHTML(node.a, true);
+    case 'add': {
+      const res = `${nodeToHTML(node.a, false)} + ${nodeToHTML(node.b, false)}`;
+      return needsGroup ? `(${res})` : res;
+    }
+    case 'sub': {
+      const res = `${nodeToHTML(node.a, false)} − ${nodeToHTML(node.b, true)}`;
+      return needsGroup ? `(${res})` : res;
+    }
+    case 'mul': {
+      let out = '';
+      let prevWasNum = false;
+      for (const it of node.items) {
+        const isNum = it.t === 'num';
+        if (prevWasNum && isNum) out += '·';
+        out += nodeToHTML(it, true);
+        prevWasNum = isNum;
+      }
+      return out;
+    }
+    case 'div': {
+      const num = nodeToHTML(unwrapGroup(node.a), false);
+      const den = nodeToHTML(unwrapGroup(node.b), false);
+      return `<span class="frac"><span class="num">${num}</span><span class="den">${den}</span></span>`;
+    }
+    case 'pow': {
+      const base = nodeToHTML(node.a, true);
+      const exp = nodeToHTML(unwrapGroup(node.b), false);
+      return `${base}<sup>${exp}</sup>`;
+    }
+    case 'func': {
+      if (node.name === 'sqrt') {
+        const arg = nodeToHTML(node.args[0] ?? { t: 'num', v: '' }, false);
+        return `<span class="radical"><span class="radical-sign">√</span><span class="radical-body">${arg}</span></span>`;
+      }
+      const args = node.args.map((a) => nodeToHTML(a, false)).join(', ');
+      return `${FUNC_LABELS[node.name] ?? node.name}(${args})`;
+    }
+    case 'group': return `(${nodeToHTML(node.a, false)})`;
+    default: return '';
+  }
 }
 
 function typesetHTML(raw) {
-  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  return mathRuns(raw).map((r) => {
-    let h = esc(r.t);
-    if (r.it) h = `<i>${h}</i>`;
-    if (r.sup) h = `<sup>${h}</sup>`;
-    return h;
-  }).join('');
+  if (!raw.trim()) return '';
+  return nodeToHTML(parseMath(raw), false);
 }
 
+// ---- Canvas rendering (the label drawn beside the curve) ----
 const MATH_FONT = '"STIX Two Text", "Times New Roman", serif';
+let haloColor = null; // read by leaf boxes while drawing; set/cleared per drawMath() call
+
+function textBox(text, { italic = false, size }) {
+  ctx.font = `${italic ? 'italic ' : ''}400 ${size}px ${MATH_FONT}`;
+  const width = ctx.measureText(text).width + (italic ? size * 0.04 : 0);
+  return {
+    width,
+    ascent: size * 0.72,
+    descent: size * 0.22,
+    draw(x, baseY) {
+      ctx.font = `${italic ? 'italic ' : ''}400 ${size}px ${MATH_FONT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      if (haloColor) {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = haloColor;
+        ctx.strokeText(text, x, baseY);
+      }
+      ctx.fillStyle = COLORS.ink;
+      ctx.fillText(text, x, baseY);
+    }
+  };
+}
+
+function rowBox(children) {
+  const width = children.reduce((sum, c) => sum + c.width, 0);
+  const ascent = Math.max(0, ...children.map((c) => c.ascent));
+  const descent = Math.max(0, ...children.map((c) => c.descent));
+  return {
+    width,
+    ascent,
+    descent,
+    draw(x, baseY) {
+      let cx = x;
+      for (const c of children) { c.draw(cx, baseY); cx += c.width; }
+    }
+  };
+}
+
+function wrapParens(box, size) {
+  return rowBox([textBox('(', { size }), box, textBox(')', { size })]);
+}
+
+function supBox(baseBox, expBox, size) {
+  const shift = size * 0.38;
+  return {
+    width: baseBox.width + expBox.width,
+    ascent: Math.max(baseBox.ascent, shift + expBox.ascent),
+    descent: baseBox.descent,
+    draw(x, baseY) {
+      baseBox.draw(x, baseY);
+      expBox.draw(x + baseBox.width, baseY - shift);
+    }
+  };
+}
+
+// a real radical: the √ glyph plus a hand-drawn overline that reaches across
+// however wide the argument turns out to be, instead of a fixed-width symbol
+function sqrtBox(argBox, size) {
+  const sign = textBox('√', { size: size * 1.05 });
+  const innerGap = size * 0.1;
+  const barLift = size * 0.14;
+  const barThickness = Math.max(1.3, size * 0.07);
+  const width = sign.width + innerGap + argBox.width + size * 0.08;
+  return {
+    width,
+    ascent: argBox.ascent + barLift + barThickness,
+    descent: argBox.descent,
+    draw(x, baseY) {
+      sign.draw(x, baseY + size * 0.03);
+      const lineY = baseY - argBox.ascent - barLift;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = barThickness;
+      ctx.beginPath();
+      ctx.moveTo(x + sign.width - size * 0.03, lineY);
+      ctx.lineTo(x + width, lineY);
+      ctx.stroke();
+      argBox.draw(x + sign.width + innerGap, baseY);
+    }
+  };
+}
+
+// numerator stacked over denominator with a bar between, rather than "a / b"
+function fracBox(numBox, denBox, size) {
+  const gap = size * 0.1;
+  const barThickness = Math.max(1.3, size * 0.07);
+  const width = Math.max(numBox.width, denBox.width) + size * 0.16;
+  const descent = denBox.ascent + denBox.descent + gap + barThickness / 2;
+  const ascent = numBox.ascent + numBox.descent + gap + barThickness / 2;
+  return {
+    width,
+    ascent,
+    descent,
+    draw(x, baseY) {
+      const barY = baseY - descent + barThickness / 2;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = barThickness;
+      ctx.beginPath();
+      ctx.moveTo(x, barY);
+      ctx.lineTo(x + width, barY);
+      ctx.stroke();
+      numBox.draw(x + (width - numBox.width) / 2, barY - barThickness / 2 - gap - numBox.descent);
+      denBox.draw(x + (width - denBox.width) / 2, barY + barThickness / 2 + gap + denBox.ascent);
+    }
+  };
+}
+
+function buildBox(node, size, needsGroup) {
+  switch (node.t) {
+    case 'num': return textBox(node.v, { size });
+    case 'var': return textBox('x', { italic: true, size });
+    case 'const': return textBox(node.v, { size });
+    case 'neg': return rowBox([textBox('−', { size }), buildBox(node.a, size, true)]);
+    case 'add': {
+      const row = rowBox([buildBox(node.a, size, false), textBox(' + ', { size }), buildBox(node.b, size, false)]);
+      return needsGroup ? wrapParens(row, size) : row;
+    }
+    case 'sub': {
+      const row = rowBox([buildBox(node.a, size, false), textBox(' − ', { size }), buildBox(node.b, size, true)]);
+      return needsGroup ? wrapParens(row, size) : row;
+    }
+    case 'mul': {
+      const parts = [];
+      let prevWasNum = false;
+      for (const it of node.items) {
+        const isNum = it.t === 'num';
+        if (prevWasNum && isNum) parts.push(textBox('·', { size }));
+        parts.push(buildBox(it, size, true));
+        prevWasNum = isNum;
+      }
+      return rowBox(parts);
+    }
+    case 'div':
+      return fracBox(buildBox(unwrapGroup(node.a), size * 0.88, false), buildBox(unwrapGroup(node.b), size * 0.88, false), size);
+    case 'pow':
+      return supBox(buildBox(node.a, size, true), buildBox(unwrapGroup(node.b), size * 0.68, true), size);
+    case 'func': {
+      if (node.name === 'sqrt') return sqrtBox(buildBox(node.args[0] ?? { t: 'num', v: '' }, size, false), size);
+      const parts = [textBox(`${FUNC_LABELS[node.name] ?? node.name}(`, { size })];
+      node.args.forEach((a, idx) => {
+        if (idx > 0) parts.push(textBox(', ', { size }));
+        parts.push(buildBox(a, size, false));
+      });
+      parts.push(textBox(')', { size }));
+      return rowBox(parts);
+    }
+    case 'group': return rowBox([textBox('(', { size }), buildBox(node.a, size, false), textBox(')', { size })]);
+    default: return textBox('', { size });
+  }
+}
 
 // draws "y = <equation>" in a maths serif and returns its width; with a halo
 // colour it first strokes a paper-coloured outline so grid lines don't cut it
 function drawMath(raw, x, y, size, { measureOnly = false, halo = null } = {}) {
-  const runs = [{ t: 'y', it: true, sup: false }, { t: ' = ', it: false, sup: false }, ...mathRuns(raw)];
-  let cx = x;
-  for (const r of runs) {
-    const fs = r.sup ? size * 0.68 : size;
-    ctx.font = `${r.it ? 'italic ' : ''}400 ${fs}px ${MATH_FONT}`;
-    const w = ctx.measureText(r.t).width;
-    if (!measureOnly) {
-      const ry = r.sup ? y - size * 0.38 : y;
-      if (halo) {
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = 5;
-        ctx.strokeStyle = halo;
-        ctx.strokeText(r.t, cx, ry);
-      }
-      ctx.fillStyle = COLORS.ink;
-      ctx.fillText(r.t, cx, ry);
-    }
-    cx += w + (r.it ? size * 0.04 : 0);
+  const label = rowBox([textBox('y', { italic: true, size }), textBox(' = ', { size }), buildBox(parseMath(raw), size, false)]);
+  if (!measureOnly) {
+    haloColor = halo;
+    label.draw(x, y);
+    haloColor = null;
   }
-  return cx - x;
+  return label.width;
 }
 
 let equationText = '';
@@ -492,12 +778,22 @@ function drawCurveLabel() {
     const lx = Math.min(p.px + 12, viewW - width - 14);
     const ly = p.py - 16;
     if (underPanel(lx, ly)) continue;
-    drawMath(equationText, lx, ly, size, { halo: COLORS.paper });
+    // tilted to match the curve's own tangent at this point, not just sat
+    // flat above it — a function graph's slope is never past vertical, so
+    // this never needs an upside-down correction
+    const slope = numericSlope(equationFn, x);
+    const angle = Number.isFinite(slope) ? -Math.atan(slope) : 0;
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(angle);
+    drawMath(equationText, 0, 0, size, { halo: COLORS.paper });
+    ctx.restore();
     ctx.textBaseline = 'alphabetic';
     return;
   }
 }
 
+// ---------- Curve ----------
 function drawCurve() {
   if (!equationFn) return;
   ctx.strokeStyle = COLORS.ink;
@@ -533,6 +829,7 @@ function drawCurve() {
   ctx.stroke();
 }
 
+// ---------- Portal & cube sizing ----------
 const PORTAL_RADIUS = 38;
 const CUBE_SIZE = 50;
 
@@ -545,36 +842,105 @@ function circle(x, y, r) {
   ctx.arc(x, y, r, 0, Math.PI * 2);
 }
 
-// Hand-drawn portal and cube art (assets/portal.png, assets/cube.png),
-// replacing the earlier procedural canvas drawing and the pixelfx void-orb
-// effect. Images load async; everything that draws them checks .complete
-// first and simply skips a frame or two at startup rather than erroring.
+// Hand-drawn portal and cube art. Loads async; everything that draws it
+// checks .complete first and simply skips a frame or two at startup.
 const portalImg = new Image();
 portalImg.src = 'assets/portal.png';
 const cubeImg = new Image();
 cubeImg.src = 'assets/cube.png';
+
+// ---------- pixelfx (win burst) ----------
+// implosion, a one-shot burst at the portal the instant the cube wins,
+// loaded lazily via dynamic import() so game.js can stay a classic script
+let PFX = null;
+
+// a self-contained offscreen frame+canvas+ImageData for one effect, so the
+// three run independently without fighting over a shared buffer
+function makePixelfxLayer(mod) {
+  const [w, h] = mod.meta.size;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return { mod, canvas, lctx: canvas.getContext('2d'), frame: null, imgData: null, fx: null };
+}
+
+function initPixelfxLayer(layer, opts) {
+  layer.frame = PFX.createFrame(layer.canvas.width, layer.canvas.height);
+  layer.imgData = layer.lctx.createImageData(layer.canvas.width, layer.canvas.height);
+  layer.fx = PFX.createFx(layer.mod, { x: layer.mod.meta.origin[0], y: layer.mod.meta.origin[1], ...opts });
+}
+
+// composites one frame of a layer's effect onto its offscreen canvas; the
+// caller then drawImage()s that canvas onto the main one, positioned/rotated
+// however that effect needs
+function stepPixelfxLayer(layer, dt) {
+  layer.fx.update(dt);
+  PFX.clearFrame(layer.frame);
+  layer.fx.draw(layer.frame);
+  PFX.composite(layer.frame, layer.imgData.data, null);
+  layer.lctx.putImageData(layer.imgData, 0, 0);
+}
+
+const BURST_PALETTE = ['#1c1230', '#3b2a4a', '#6a3d6f', '#a85a8e', '#fb6f92', '#ffb3c6', '#ffffff'];
+
+let burstMod = null; // implosion is one-shot: a fresh fx per trigger, not a persistent layer
+
+(async () => {
+  try {
+    PFX = await import('./vendor/pixelfx/core/index.js');
+    burstMod = await import('./vendor/pixelfx/fx/explosions/implosion.js');
+  } catch (e) {
+    PFX = null;
+  }
+})();
+
+// the implosion plays once at the portal the instant the cube wins; a plain
+// object (not a pixelfx layer) since a fresh fx + frame is made per trigger
+let burst = null; // { layer, x, y }
+
+function triggerBurst(x, y) {
+  if (!PFX || !burstMod) return;
+  const layer = makePixelfxLayer(burstMod);
+  initPixelfxLayer(layer, { palette: BURST_PALETTE });
+  burst = { layer, x, y };
+}
+
+function drawBurst(dt) {
+  if (!burst) return;
+  stepPixelfxLayer(burst.layer, dt);
+  const { px, py } = toPx(burst.x, burst.y);
+  const [ox, oy] = burst.layer.mod.meta.origin;
+  const scale = (PORTAL_RADIUS * 4.4) / burst.layer.canvas.width;
+  ctx.drawImage(burst.layer.canvas, px - ox * scale, py - oy * scale, burst.layer.canvas.width * scale, burst.layer.canvas.height * scale);
+  if (burst.layer.fx.done()) burst = null;
+}
 
 function drawPortal() {
   if (!portal || !portalImg.complete) return;
   const { px, py } = toPx(portal.x, portal.y);
   const t = Date.now() / 1000;
   const pull = absorb ? Math.min((Date.now() - absorb.startTime) / absorb.duration, 1) : 0;
-  // a light pulse keeps it feeling alive without redrawing anything
-  const scale = 1 + Math.sin(t * 3) * 0.04 + pull * 0.12;
-  const size = PORTAL_RADIUS * 2 * scale;
-  // the art's dark "mouth" naturally sits on its right side; mirrored
-  // whenever the cube is to the portal's left, so it always faces the cube
-  // rather than spinning past it
+  const pulse = 1 + Math.sin(t * 3) * 0.04 + pull * 0.12;
+  const size = PORTAL_RADIUS * 2 * pulse;
+  // faces whichever side the cube is on, rather than spinning past it
   const faceLeft = ball && ball.x < portal.x;
 
   ctx.save();
   ctx.translate(px, py);
   if (faceLeft) ctx.scale(-1, 1);
-  if (selectedSkinHue) ctx.filter = `hue-rotate(${selectedSkinHue}deg)`;
-  ctx.drawImage(portalImg, -size / 2, -size / 2, size, size);
+  ctx.filter = `hue-rotate(${portalHue()}deg)`;
+  ctx.drawImage(
+    portalImg,
+    -size / 2,
+    -size / 2,
+    size,
+    size
+  );
+  ctx.filter = 'none';
   ctx.restore();
 }
 
+// ---------- Cube ----------
 // the cube's physics position is the midpoint of its bottom face on the
 // curve; its center sits half a side up along the curve's normal
 function getCubePose() {
@@ -645,7 +1011,7 @@ function drawCube() {
   ctx.fill();
 
   if (cubeImg.complete) {
-    if (selectedSkinHue) ctx.filter = `hue-rotate(${selectedSkinHue}deg)`;
+    ctx.filter = `hue-rotate(${cubeHue()}deg)`;
     ctx.drawImage(cubeImg, -s / 2, -s / 2, s, s);
     ctx.filter = 'none';
     // a consistent ink border around the image itself, on top of whatever
@@ -789,6 +1155,20 @@ function drawCubeFace(s, mood) {
 // small effects synthesised live with Web Audio, no sound files needed. The
 // audio context starts on the first click or key press (browsers require a
 // gesture), and the mute choice is remembered.
+const midiHz = (m) => 440 * 2 ** ((m - 69) / 12);
+
+// a short, soft noise burst shaped into a room-ish tail — built once per
+// AudioContext instead of shipping an audio file
+function makeReverbImpulse(a, duration = 1.1, decay = 2.6) {
+  const len = Math.ceil(a.sampleRate * duration);
+  const impulse = a.createBuffer(2, len, a.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len) ** decay;
+  }
+  return impulse;
+}
+
 const sound = (() => {
   let ac = null;
   let master = null;
@@ -799,20 +1179,44 @@ const sound = (() => {
     enabled = true;
   }
 
+  // master -> a gentle lowpass to round off harsh oscillator edges -> a
+  // dry path and a quiet reverb send, both through a limiter so layered
+  // notes (chords, the win jingle) never clip
   function audio() {
     if (!ac) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       ac = new AC();
       master = ac.createGain();
-      master.gain.value = 0.55;
-      master.connect(ac.destination);
+      master.gain.value = 0.5;
+
+      const warmth = ac.createBiquadFilter();
+      warmth.type = 'lowpass';
+      warmth.frequency.value = 9000;
+      master.connect(warmth);
+
+      const limiter = ac.createDynamicsCompressor();
+      limiter.threshold.value = -16;
+      limiter.ratio.value = 6;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.2;
+      limiter.connect(ac.destination);
+
+      warmth.connect(limiter);
+
+      const convolver = ac.createConvolver();
+      convolver.buffer = makeReverbImpulse(ac);
+      const wet = ac.createGain();
+      wet.gain.value = 0.15;
+      warmth.connect(convolver);
+      convolver.connect(wet);
+      wet.connect(limiter);
     }
     if (ac.state === 'suspended') ac.resume();
     return ac;
   }
 
-  function tone({ freq, to = freq, dur = 0.15, type = 'sine', gain = 0.2, delay = 0, attack = 0.005 }) {
+  function tone({ freq, to = freq, dur = 0.15, type = 'sine', gain = 0.2, delay = 0, attack = 0.005, filterFreq = null }) {
     if (!enabled) return;
     const a = audio();
     if (!a) return;
@@ -821,14 +1225,29 @@ const sound = (() => {
     const g = a.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t0);
-    if (to !== freq) osc.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+    if (to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(to, 1), t0 + dur);
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(gain, t0 + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g);
-    g.connect(master);
+    let out = g;
+    if (filterFreq) {
+      const f = a.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = filterFreq;
+      g.connect(f);
+      out = f;
+    }
+    out.connect(master);
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
+  }
+
+  // two voices a few cents apart instead of one flat oscillator — the same
+  // trick a real synth pad uses to sound alive instead of static
+  function chime({ freq, dur = 0.6, gain = 0.09, delay = 0, type = 'sine', filterFreq = 4000 }) {
+    tone({ freq, dur, gain: gain * 0.7, delay, type, attack: 0.012, filterFreq });
+    tone({ freq: freq * 2 ** (7 / 1200), dur, gain: gain * 0.6, delay, type, attack: 0.012, filterFreq });
   }
 
   function noise({ dur = 0.05, gain = 0.1, delay = 0, highpass = 2000 }) {
@@ -853,8 +1272,34 @@ const sound = (() => {
     src.start(t0);
   }
 
-  const bell = (midi, delay = 0, gain = 0.08) =>
-    tone({ freq: 440 * 2 ** ((midi - 69) / 12), dur: 0.6, gain, delay });
+  // a filtered noise sweep — a real "whoosh" rather than a plain tone slide
+  function whoosh({ freqFrom = 2000, freqTo = 300, dur = 0.5, gain = 0.1, delay = 0, q = 0.9 }) {
+    if (!enabled) return;
+    const a = audio();
+    if (!a) return;
+    const t0 = a.currentTime + delay;
+    const len = Math.ceil(a.sampleRate * dur);
+    const buf = a.createBuffer(1, len, a.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    const src = a.createBufferSource();
+    src.buffer = buf;
+    const filter = a.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(freqFrom, t0);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(freqTo, 40), t0 + dur);
+    const g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.05, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(master);
+    src.start(t0);
+  }
+
+  const bell = (midi, delay = 0, gain = 0.09) => chime({ freq: midiHz(midi), dur: 0.65, gain, delay, filterFreq: 5000 });
 
   return {
     get enabled() {
@@ -878,42 +1323,48 @@ const sound = (() => {
     _tone: tone,
     _audio: audio,
     type() {
-      noise({ dur: 0.025, gain: 0.07, highpass: 3000 });
-      tone({ freq: 2300 + Math.random() * 500, dur: 0.03, gain: 0.025 });
+      tone({ freq: 1900 + Math.random() * 400, dur: 0.028, gain: 0.03, type: 'triangle', filterFreq: 5200 });
+      noise({ dur: 0.014, gain: 0.03, highpass: 4500 });
     },
     click() {
-      tone({ freq: 520, to: 760, dur: 0.07, gain: 0.08, type: 'triangle' });
+      tone({ freq: 540, to: 780, dur: 0.08, gain: 0.09, type: 'triangle', filterFreq: 4200 });
+      tone({ freq: 1080, to: 1560, dur: 0.05, gain: 0.025, type: 'sine', filterFreq: 6000 });
     },
     press() {
-      tone({ freq: 180, to: 80, dur: 0.1, gain: 0.25 });
-      noise({ dur: 0.02, gain: 0.06, highpass: 1200 });
+      tone({ freq: 190, to: 70, dur: 0.12, gain: 0.26, filterFreq: 1400 });
+      noise({ dur: 0.02, gain: 0.05, highpass: 1500 });
     },
     land() {
-      tone({ freq: 130, to: 55, dur: 0.16, gain: 0.3 });
+      tone({ freq: 150, to: 48, dur: 0.18, gain: 0.3, filterFreq: 900 });
+      noise({ dur: 0.03, gain: 0.04, highpass: 2000 });
     },
     portal() {
-      tone({ freq: 300, to: 1400, dur: 0.5, gain: 0.08, type: 'triangle' });
-      [84, 88, 91, 96].forEach((m, i) => bell(m, 0.08 + i * 0.06, 0.06));
+      whoosh({ freqFrom: 320, freqTo: 2600, dur: 0.45, gain: 0.1 });
+      [79, 84, 88, 91, 96].forEach((m, i) => bell(m, 0.08 + i * 0.055, 0.065));
     },
     win() {
+      tone({ freq: midiHz(55), dur: 0.9, gain: 0.05, type: 'sine', attack: 0.02, filterFreq: 1200 });
       bell(79, 0, 0.1);
       bell(84, 0.13, 0.11);
-      bell(91, 0.26, 0.07);
+      bell(91, 0.26, 0.08);
+      bell(96, 0.38, 0.06);
     },
     lose() {
-      tone({ freq: 659, dur: 0.16, gain: 0.08, type: 'triangle' });
-      tone({ freq: 523, to: 494, dur: 0.3, gain: 0.08, type: 'triangle', delay: 0.18 });
+      tone({ freq: 587, dur: 0.18, gain: 0.07, type: 'triangle', filterFreq: 2400 });
+      tone({ freq: 494, to: 440, dur: 0.34, gain: 0.07, type: 'triangle', delay: 0.17, filterFreq: 2000 });
     },
     fall() {
-      tone({ freq: 1000, to: 260, dur: 0.75, gain: 0.05 });
+      whoosh({ freqFrom: 1600, freqTo: 140, dur: 0.7, gain: 0.09 });
+      tone({ freq: 220, to: 90, dur: 0.6, gain: 0.04, filterFreq: 800, delay: 0.05 });
     }
   };
 })();
 
 // ---------- Background music ----------
-// a slow, quiet chord loop, synthesised the same way as the SFX (long sine
-// pads instead of short blips) — plays continuously once unlocked, through
-// the sound module's own AudioContext so the one mute toggle covers both
+// a gentle loop built from three layers — a slow pad swell (the original
+// sound), a soft root-note pluck on the downbeat, and a three-note arpeggio
+// drifting up through the chord — all through the sound module's own
+// AudioContext/reverb so the one mute toggle covers everything
 const music = (() => {
   // four soft chords (MIDI note numbers), each held for one bar — a gentle
   // i-vi-iv-vi loop in A minor, nothing fancier than that
@@ -933,9 +1384,23 @@ const music = (() => {
       playing = false;
       return;
     }
-    for (const midi of CHORDS[step % CHORDS.length]) {
-      sound._tone({ freq: 440 * 2 ** ((midi - 69) / 12), dur: BAR * 0.92, gain: 0.03, type: 'sine', attack: 0.9 });
+    const chord = CHORDS[step % CHORDS.length];
+    for (const midi of chord) {
+      sound._tone({ freq: midiHz(midi), dur: BAR * 0.92, gain: 0.02, type: 'sine', attack: 0.9, filterFreq: 2600 });
     }
+    sound._tone({ freq: midiHz(chord[0] - 12), dur: 1.1, gain: 0.05, type: 'sine', attack: 0.02, filterFreq: 500 });
+    const arp = [chord[1], chord[2], chord[0] + 12];
+    arp.forEach((midi, i) => {
+      sound._tone({
+        freq: midiHz(midi),
+        dur: 1.0,
+        gain: 0.018 + Math.random() * 0.006,
+        type: 'triangle',
+        attack: 0.09,
+        delay: (i + 1) * (BAR / 4) + (Math.random() * 0.03 - 0.015),
+        filterFreq: 3000
+      });
+    });
     step += 1;
     timer = setTimeout(playBar, BAR * 1000);
   }
@@ -953,9 +1418,7 @@ const music = (() => {
   };
 })();
 
-// ---------- Juice: pencil trail and landing squash ----------
-// the trail is the stretch of line the cube has slid over, kept in world
-// coordinates so it stays put when the graph is dragged
+// ---------- Juice: black line trail ----------
 let trail = [];
 let landedAt = 0;
 const TRAIL_LENGTH = 70;
@@ -968,7 +1431,6 @@ function recordTrail() {
   if (trail.length > TRAIL_LENGTH) trail.shift();
 }
 
-// soft graphite shading just above the line, fading out towards the tail
 function drawTrail() {
   if (trail.length < 2) return;
   ctx.lineCap = 'round';
@@ -977,7 +1439,8 @@ function drawTrail() {
     const a = toPx(trail[k - 1].x, trail[k - 1].y);
     const b = toPx(trail[k].x, trail[k].y);
     const fade = k / trail.length;
-    ctx.strokeStyle = `rgba(59, 42, 74, ${0.22 * fade})`;
+    const [tr, tg, tb] = trailRGB();
+    ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, ${0.35 * fade})`;
     ctx.lineWidth = 3 + 6 * fade;
     ctx.beginPath();
     ctx.moveTo(a.px, a.py - 5);
@@ -986,6 +1449,7 @@ function drawTrail() {
   }
 }
 
+// ---------- Landing squash ----------
 // how squashed the cube is right now: a quick bounce just after it lands
 function landingSquash() {
   if (!landedAt || absorb) return 0;
@@ -994,6 +1458,7 @@ function landingSquash() {
   return Math.sin(k * Math.PI) * 0.24 * (1 - k * 0.6);
 }
 
+// ---------- Hazards ----------
 // forbidden circles the curve must avoid; drawn under the curve so the line
 // crossing through one still looks like a clear rule violation, not a secret
 function drawHazards() {
@@ -1014,14 +1479,17 @@ function drawHazards() {
   }
 }
 
-function render() {
+// ---------- Render ----------
+// the one place draw order is decided — later calls paint over earlier ones
+function render(dt = 0) {
   drawGrid();
   drawHazards();
   drawCurve();
-  drawTrail();
-  drawPortal();
+  drawTrail(dt);
+  drawPortal(dt);
   drawCurveLabel();
   drawCube();
+  drawBurst(dt);
 }
 
 // ---------- Round setup ----------
@@ -1095,9 +1563,9 @@ function pickStart(b) {
 // bending a real curve around it — a hazard placed off to the side would
 // just be decoration nothing ever has to react to.
 function placeHazards(b, start, portalX, portalY) {
-  const roundNum = typeof round === 'number' ? round : 4; // Daily Challenge: moderate
-  if (roundNum < 2) return [];
-  const count = roundNum >= 8 ? 2 : 1;
+  // every level has at least one hazard now, round 1 included; later rounds
+  // just get a second one
+  const count = !dailyMode && round >= 8 ? 2 : 1;
   const hazards = [];
   const dx = portalX - start.x;
   const dy = portalY - start.y;
@@ -1107,8 +1575,9 @@ function placeHazards(b, start, portalX, portalY) {
   for (let n = 0; n < count; n++) {
     for (let tries = 0; tries < 60; tries++) {
       const t = randRange(0.3, 0.7); // along the path, away from both ends
-      const r = randRange(1, 1.6);
-      const offset = randRange(-r * 0.6, r * 0.6); // a bit off-center, not always dead on the line
+      const r = randRange(0.5, 0.75);
+      const side = rng() < 0.5 ? -1 : 1;
+      const offset = side * randRange(r * 1.5, r * 2.5); // off to one side, so the straight line misses it
       const hx = start.x + dx * t + nx * offset;
       const hy = start.y + dy * t + ny * offset;
       const clearOf = (x, y, pad) => Math.hypot(hx - x, hy - y) > r + pad;
@@ -1151,6 +1620,17 @@ function newLevel() {
     best = { startX: start.x, startY: start.y, portalX, portalY: start.y - PORTAL_HEADROOM - 1 };
   }
   best.hazards = placeHazards(b, { x: best.startX, y: best.startY }, best.portalX, best.portalY);
+  // every level is compulsorily a hazard level now — if this start/portal
+  // pair left no room for one, try other portal spots until one actually fits
+  if (best.hazards.length === 0) {
+    for (let retry = 0; retry < 20 && best.hazards.length === 0; retry++) {
+      const portalX = randRange(-b.portalX, b.portalX);
+      const portalY = randRange(-b.portalY, b.portalY);
+      if (Math.abs(portalX - start.x) < 3) continue;
+      const hazards = placeHazards(b, start, portalX, portalY);
+      if (hazards.length > 0) best = { startX: start.x, startY: start.y, portalX, portalY, hazards };
+    }
+  }
   parLen = computePar(best.startX, best.startY, best.portalX, best.portalY);
   level = best;
 }
@@ -1183,7 +1663,9 @@ function beginLevel(message, keepEquation = false) {
   runTime = 0;
 
   statusMsg.textContent = message;
+  if (level && level.hazards) level.hazards.forEach((hz) => { hz.visited = false; });
   updateRoundBadge();
+  updateStreakUI();
   render();
 }
 
@@ -1329,23 +1811,40 @@ function stepPhysics(dt) {
 // in the air.
 const PORTAL_CATCH = PORTAL_RADIUS / PX + 0.35;
 
+function markHazardsVisited() {
+  if (!level || !level.hazards || !ball) return;
+  for (const hz of level.hazards) {
+    if (!hz.visited && Math.hypot(ball.x - hz.x, ball.y - hz.y) <= hz.r) hz.visited = true;
+  }
+}
+
 function checkPortal() {
   const pose = getCubePose();
   if (Math.hypot(pose.x - portal.x, pose.y - portal.y) >= PORTAL_CATCH) return;
+  if (level.hazards && level.hazards.some((hz) => !hz.visited)) {
+    failLevel('You reached the portal without passing through every red circle.');
+    return;
+  }
   running = false;
   statusMsg.textContent = 'Portal reached!';
   absorb = { startTime: Date.now(), duration: 550, pose };
   sound.portal();
+  triggerBurst(portal.x, portal.y);
   resetBtn.disabled = true;
 
-  // a win only counts toward the streak if the level was solved first try
-  if (levelRetried) {
-    streak = 0;
-  } else {
-    streak += 1;
-    if (streak > bestStreak) {
-      bestStreak = streak;
-      saveNum('slideit-best-streak', bestStreak);
+  totalWins += 1;
+  saveNum('slideit-wins', totalWins);
+  // a win only counts toward the streak if the level was solved first try;
+  // the daily challenge keeps no streak at all
+  if (!dailyMode) {
+    if (levelRetried) {
+      streak = 0;
+    } else {
+      streak += 1;
+      if (streak > bestStreak) {
+        bestStreak = streak;
+        saveNum('slideit-best-streak', bestStreak);
+      }
     }
   }
   updateStreakUI();
@@ -1369,6 +1868,7 @@ function update(dt) {
     if (!running) break;
     stepPhysics(subDt);
     recordTrail();
+    markHazardsVisited();
     checkPortal();
 
     // last line of defence: never leave a run going with a cube that has no
@@ -1490,17 +1990,17 @@ function loop(now) {
   lastTime = now;
   update(dt);
   followCamera(dt);
-  render();
+  render(dt);
   requestAnimationFrame(loop);
 }
 
 // ---------- Events ----------
-// does the curve pass through any of this level's hazard circles? sampled
-// densely across each hazard's own x-range, since that's all that matters
-function curveHitsHazards() {
-  if (!level.hazards || !level.hazards.length) return false;
-  for (const hz of level.hazards) {
-    for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.1) {
+// does the curve pass through every one of this level's constraint circles?
+// sampled densely across each circle's own x-range
+function curveHitsAllHazards() {
+  if (!level.hazards || !level.hazards.length) return true;
+  return level.hazards.every((hz) => {
+    for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.02) {
       let y;
       try {
         y = equationFn(x);
@@ -1511,8 +2011,8 @@ function curveHitsHazards() {
         return true;
       }
     }
-  }
-  return false;
+    return false;
+  });
 }
 
 startBtn.addEventListener('click', () => {
@@ -1523,8 +2023,8 @@ startBtn.addEventListener('click', () => {
     sound.lose();
     return;
   }
-  if (curveHitsHazards()) {
-    statusMsg.textContent = 'Your line passes through a hazard zone. Try a different equation.';
+  if (!curveHitsAllHazards()) {
+    statusMsg.textContent = 'Your line must pass through every red circle. Try a different equation.';
     sound.lose();
     equationFn = null;
     return;
@@ -1559,24 +2059,6 @@ function updateEqPreview() {
   eqPreview.innerHTML = raw ? `<i>y</i> = ${typesetHTML(raw)}` : '';
 }
 eqInput.addEventListener('input', updateEqPreview);
-
-// quick-insert buttons: splice the snippet in at the cursor rather than
-// appending to the end, so inserting mid-equation (e.g. wrapping part of it
-// in sqrt()) works the way it looks like it should
-document.querySelectorAll('.quick-insert button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const snippet = btn.dataset.insert;
-    const cursorBack = btn.dataset.cursor ? parseInt(btn.dataset.cursor, 10) : 0;
-    const start = eqInput.selectionStart ?? eqInput.value.length;
-    const end = eqInput.selectionEnd ?? eqInput.value.length;
-    eqInput.value = eqInput.value.slice(0, start) + snippet + eqInput.value.slice(end);
-    const caret = start + snippet.length + cursorBack;
-    eqInput.setSelectionRange(caret, caret);
-    eqInput.focus();
-    updateEqPreview();
-    sound.type();
-  });
-});
 
 // any button gets a soft click; the first gesture also unlocks audio and
 // starts the background music
@@ -1613,6 +2095,17 @@ function enterGame() {
   }, 250);
 }
 
+// leaves the level in progress (if any) and returns to the main menu
+document.getElementById('menuBtn').addEventListener('click', () => {
+  clearTimeout(resultTimer);
+  hideResult();
+  running = false;
+  failed = false;
+  absorb = null;
+  if (dailyMode) { dailyMode = false; rng = Math.random; }
+  startScreen.hidden = false;
+});
+
 document.getElementById('newGameBtn').addEventListener('click', () => {
   dailyMode = false;
   rng = Math.random;
@@ -1633,40 +2126,103 @@ document.getElementById('dailyBtn').addEventListener('click', () => {
 });
 
 // ---------- Skins ----------
-// recolours of the same two images (a CSS hue-rotate, applied at draw time)
-// rather than separate art — unlocked by playing, not bought
-const SKINS = [
-  { id: 'classic', name: 'Classic', hue: 0, reqText: 'Always available', unlocked: () => true },
-  { id: 'dusk', name: 'Dusk', hue: 120, reqText: 'Reach a streak of 3', unlocked: () => bestStreak >= 3 },
-  { id: 'ocean', name: 'Ocean', hue: 200, reqText: 'Clear a Daily Challenge', unlocked: () => dailyWins >= 1 },
-  { id: 'royal', name: 'Royal', hue: 280, reqText: 'Reach a streak of 10', unlocked: () => bestStreak >= 10 }
+// three kinds: cube and portal are recolours of their art (a CSS hue-rotate),
+// trail is a plain colour. Each one unlocks by playing, never bought.
+const CUBE_SKINS = [
+  { id: 'classic', name: 'Classic', hue: 0, req: 'Always available', unlocked: () => true },
+  { id: 'mint', name: 'Mint', hue: 150, req: 'Reach a streak of 2', unlocked: () => bestStreak >= 2 },
+  { id: 'dusk', name: 'Dusk', hue: 120, req: 'Reach a streak of 3', unlocked: () => bestStreak >= 3 },
+  { id: 'gold', name: 'Gold', hue: 45, req: 'Reach a streak of 5', unlocked: () => bestStreak >= 5 },
+  { id: 'ocean', name: 'Ocean', hue: 200, req: 'Clear a Daily Challenge', unlocked: () => dailyWins >= 1 },
+  { id: 'sunset', name: 'Sunset', hue: 30, req: 'Win 10 levels', unlocked: () => totalWins >= 10 },
+  { id: 'royal', name: 'Royal', hue: 280, req: 'Reach a streak of 10', unlocked: () => bestStreak >= 10 },
+  { id: 'crimson', name: 'Crimson', hue: 330, req: 'Win 25 levels', unlocked: () => totalWins >= 25 },
+  { id: 'midnight', name: 'Midnight', hue: 240, req: 'Reach a streak of 15', unlocked: () => bestStreak >= 15 }
 ];
-let selectedSkinHue = loadNum('slideit-skin-hue', 0);
+const TRAIL_SKINS = [
+  { id: 'ink', name: 'Ink', rgb: [0, 0, 0], req: 'Always available', unlocked: () => true },
+  { id: 'sky', name: 'Sky', rgb: [120, 180, 255], req: 'Reach a streak of 2', unlocked: () => bestStreak >= 2 },
+  { id: 'mintTrail', name: 'Mint', rgb: [96, 201, 160], req: 'Reach a streak of 3', unlocked: () => bestStreak >= 3 },
+  { id: 'violet', name: 'Violet', rgb: [157, 92, 236], req: 'Reach a streak of 5', unlocked: () => bestStreak >= 5 },
+  { id: 'rose', name: 'Rose', rgb: [251, 111, 146], req: 'Win 10 levels', unlocked: () => totalWins >= 10 },
+  { id: 'gold', name: 'Gold', rgb: [255, 180, 40], req: 'Win 25 levels', unlocked: () => totalWins >= 25 }
+];
+const PORTAL_SKINS = [
+  { id: 'classic', name: 'Classic', hue: 0, req: 'Always available', unlocked: () => true },
+  { id: 'ice', name: 'Ice', hue: 200, req: 'Reach a streak of 4', unlocked: () => bestStreak >= 4 },
+  { id: 'sunrise', name: 'Sunrise', hue: 40, req: 'Reach a streak of 6', unlocked: () => bestStreak >= 6 },
+  { id: 'emerald', name: 'Emerald', hue: 140, req: 'Clear a Daily Challenge', unlocked: () => dailyWins >= 1 },
+  { id: 'plum', name: 'Plum', hue: 280, req: 'Win 10 levels', unlocked: () => totalWins >= 10 },
+  { id: 'ember', name: 'Ember', hue: 320, req: 'Win 25 levels', unlocked: () => totalWins >= 25 }
+];
+
+function loadStr(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+function saveStr(key, v) {
+  try {
+    localStorage.setItem(key, v);
+  } catch (e) {
+    // storage blocked: the choice just won't persist
+  }
+}
+
+let selectedCubeId = loadStr('slideit-cube-skin', 'classic');
+let selectedTrailId = loadStr('slideit-trail-skin', 'ink');
+let selectedPortalId = loadStr('slideit-portal-skin', 'classic');
+
+const pickSkin = (list, id) => list.find((s) => s.id === id) || list[0];
+function cubeHue() { return pickSkin(CUBE_SKINS, selectedCubeId).hue; }
+function portalHue() { return pickSkin(PORTAL_SKINS, selectedPortalId).hue; }
+function trailRGB() { return pickSkin(TRAIL_SKINS, selectedTrailId).rgb; }
 
 function renderSkinGrid() {
-  const grid = document.getElementById('skinGrid');
-  grid.innerHTML = '';
-  for (const skin of SKINS) {
+  const root = document.getElementById('skinGrid');
+  root.innerHTML = '';
+  root.append(
+    skinSection('Cube', CUBE_SKINS, selectedCubeId, (id) => { selectedCubeId = id; saveStr('slideit-cube-skin', id); },
+      (s) => `<img src="assets/cube.png" alt="" style="filter: hue-rotate(${s.hue}deg)">`),
+    skinSection('Trail', TRAIL_SKINS, selectedTrailId, (id) => { selectedTrailId = id; saveStr('slideit-trail-skin', id); },
+      (s) => `<span class="trail-preview" style="background: rgb(${s.rgb.join(',')})"></span>`),
+    skinSection('Portal', PORTAL_SKINS, selectedPortalId, (id) => { selectedPortalId = id; saveStr('slideit-portal-skin', id); },
+      (s) => `<img src="assets/portal.png" alt="" style="filter: hue-rotate(${s.hue}deg)">`)
+  );
+}
+
+function skinSection(title, list, selectedId, setSelected, previewHTML) {
+  const wrap = document.createElement('div');
+  wrap.className = 'skin-section';
+  const heading = document.createElement('h3');
+  heading.className = 'skin-section-title';
+  heading.textContent = title;
+  const grid = document.createElement('div');
+  grid.className = 'skin-grid';
+  for (const skin of list) {
     const unlocked = skin.unlocked();
     const el = document.createElement('div');
     el.className = 'skin-swatch';
     el.dataset.locked = String(!unlocked);
-    el.dataset.selected = String(unlocked && selectedSkinHue === skin.hue);
+    el.dataset.selected = String(unlocked && selectedId === skin.id);
     el.innerHTML = `
-      <img src="assets/cube.png" alt="" style="filter: hue-rotate(${skin.hue}deg)">
+      ${previewHTML(skin)}
       <span class="skin-name">${skin.name}</span>
-      <span class="skin-req">${unlocked ? (selectedSkinHue === skin.hue ? 'Selected' : 'Tap to wear') : skin.reqText}</span>
+      <span class="skin-req">${unlocked ? (selectedId === skin.id ? 'Selected' : 'Tap to wear') : skin.req}</span>
     `;
     if (unlocked) {
       el.addEventListener('click', () => {
-        selectedSkinHue = skin.hue;
-        saveNum('slideit-skin-hue', selectedSkinHue);
+        setSelected(skin.id);
         sound.click();
         renderSkinGrid();
       });
     }
     grid.appendChild(el);
   }
+  wrap.append(heading, grid);
+  return wrap;
 }
 
 document.getElementById('skinsBtn').addEventListener('click', () => {
@@ -1680,12 +2236,6 @@ function openSheet(id) {
   sheet.querySelector('button').focus();
 }
 document.getElementById('creditsBtn').addEventListener('click', () => openSheet('creditsSheet'));
-// a page can only close a window it opened itself, so when that's refused
-// show a goodbye card instead
-document.getElementById('quitBtn').addEventListener('click', () => {
-  window.close();
-  openSheet('quitSheet');
-});
 document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
   btn.addEventListener('click', () => {
     btn.closest('.menu-sheet').hidden = true;
