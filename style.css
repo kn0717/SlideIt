@@ -42,6 +42,7 @@ body {
 
 canvas {
   display: block;
+  touch-action: none;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -228,6 +229,7 @@ canvas:active {
 
 .eq-field input {
   flex: 1;
+  font-size: 16px;
   min-width: 0;
   padding: 0 12px;
   border: none;
@@ -557,7 +559,8 @@ canvas:active {
 .menu-left {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  text-align: center;
   gap: 18px;
 }
 
@@ -582,6 +585,7 @@ canvas:active {
   display: block;
   height: clamp(60px, min(10vw, 16vh), 110px);
   width: auto;
+  margin: 0 auto;
 }
 
 .menu-tagline {

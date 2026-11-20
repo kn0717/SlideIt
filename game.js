@@ -64,10 +64,13 @@ const COLORS = {
 let viewW = 0;
 let viewH = 0;
 
+let PX = 32; // pixels per unit; smaller on narrow screens so a whole level fits
+
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
   viewW = canvas.clientWidth;
   viewH = canvas.clientHeight;
+  PX = viewW < 700 ? Math.max(14, Math.min(32, Math.round(viewW / 24))) : 32;
   canvas.width = Math.round(viewW * dpr);
   canvas.height = Math.round(viewH * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -111,7 +114,6 @@ function updateStreakUI() {
 
 const GRID_MIN = -1000;
 const GRID_MAX = 1000;
-const PX = 32; // pixels per unit, constant regardless of pan
 
 // camera center, in world units (where the view is currently looking)
 let camX = 0;
@@ -1603,36 +1605,82 @@ function computePar(startX, startY, portalX, portalY) {
   return text.replace(/\s+/g, '').length;
 }
 
+// a hidden answer curve is built first, then the level is laid out around it:
+// it runs from just under the cube's start, through every hazard circle, to
+// the portal. Each level is checked against that answer before it's used, so
+// it's always solvable. The answer is stored on the level and never shown.
+function interpolatePoly(pts) {
+  const n = pts.length;
+  const A = pts.map((p) => Array.from({ length: n }, (_, j) => p.x ** j));
+  const B = pts.map((p) => p.y);
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r;
+    [A[i], A[piv]] = [A[piv], A[i]];
+    [B[i], B[piv]] = [B[piv], B[i]];
+    if (Math.abs(A[i][i]) < 1e-12) return null;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = A[r][i] / A[i][i];
+      for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+      B[r] -= f * B[i];
+    }
+  }
+  return B.map((v, i) => v / A[i][i]);
+}
+
+function formatPoly(c) {
+  const terms = [];
+  for (let j = c.length - 1; j >= 0; j--) {
+    const k = c[j].toFixed(6);
+    terms.push(j === 0 ? `(${k})` : j === 1 ? `(${k})*x` : `(${k})*x^${j}`);
+  }
+  return terms.join('+');
+}
+
+function answerIsValid(f, start, portal, hazards) {
+  const lo = Math.min(start.x, portal.x) - 0.5;
+  const hi = Math.max(start.x, portal.x) + 0.5;
+  for (let x = lo; x <= hi; x += 0.05) {
+    const y = f(x);
+    if (!Number.isFinite(y) || Math.abs(y) > 12) return false;
+  }
+  if (!(Math.abs(f(portal.x) - portal.y) < 0.01)) return false;
+  if (!(f(start.x) < start.y - 1)) return false;
+  return hazards.every((hz) => Math.abs(f(hz.x) - hz.y) < 0.01);
+}
+
 function newLevel() {
-  const b = playBounds();
-  const start = pickStart(b);
-  let best = null;
-  for (let tries = 0; tries < 300; tries++) {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const b = playBounds();
+    const start = pickStart(b);
     const portalX = randRange(-b.portalX, b.portalX);
     const portalY = randRange(-b.portalY, b.portalY);
     if (Math.abs(portalX - start.x) < 3) continue;
-    best = { startX: start.x, startY: start.y, portalX, portalY };
-    if (!isUnderPanel(portalX, portalY, PORTAL_RADIUS * 1.5)) break;
-  }
-  if (!best) {
-    // only possible on an extremely narrow window: put the portal on the far side
-    const portalX = start.x > 0 ? -b.portalX : b.portalX;
-    best = { startX: start.x, startY: start.y, portalX, portalY: start.y - PORTAL_HEADROOM - 1 };
-  }
-  best.hazards = placeHazards(b, { x: best.startX, y: best.startY }, best.portalX, best.portalY);
-  // every level is compulsorily a hazard level now — if this start/portal
-  // pair left no room for one, try other portal spots until one actually fits
-  if (best.hazards.length === 0) {
-    for (let retry = 0; retry < 20 && best.hazards.length === 0; retry++) {
-      const portalX = randRange(-b.portalX, b.portalX);
-      const portalY = randRange(-b.portalY, b.portalY);
-      if (Math.abs(portalX - start.x) < 3) continue;
-      const hazards = placeHazards(b, start, portalX, portalY);
-      if (hazards.length > 0) best = { startX: start.x, startY: start.y, portalX, portalY, hazards };
+    if (isUnderPanel(portalX, portalY, PORTAL_RADIUS * 1.5)) continue;
+    const hazards = placeHazards(b, start, portalX, portalY);
+    if (hazards.length === 0) continue;
+
+    const pts = [{ x: start.x, y: start.y - 2 }, ...hazards.map((h) => ({ x: h.x, y: h.y })), { x: portalX, y: portalY }]
+      .sort((p, q) => p.x - q.x);
+    if (new Set(pts.map((p) => p.x.toFixed(6))).size !== pts.length) continue;
+    const coeffs = interpolatePoly(pts);
+    if (!coeffs) continue;
+    const answer = formatPoly(coeffs);
+    let f;
+    try {
+      f = compileEquation(answer);
+    } catch (e) {
+      continue;
     }
+    const portal = { x: portalX, y: portalY };
+    if (!answerIsValid(f, start, portal, hazards)) continue;
+
+    parLen = computePar(start.x, start.y, portalX, portalY);
+    level = { startX: start.x, startY: start.y, portalX, portalY, hazards, answer };
+    return;
   }
-  parLen = computePar(best.startX, best.startY, best.portalX, best.portalY);
-  level = best;
+  throw new Error('could not build a solvable level');
 }
 
 function beginLevel(message, keepEquation = false) {
@@ -1649,6 +1697,7 @@ function beginLevel(message, keepEquation = false) {
   if (!keepEquation) eqInput.value = '';
   equationText = '';
   trail = [];
+  prevCubeX = null;
   landedAt = 0;
   autoFollow = true;
   updateEqPreview();
@@ -1663,7 +1712,7 @@ function beginLevel(message, keepEquation = false) {
   runTime = 0;
 
   statusMsg.textContent = message;
-  if (level && level.hazards) level.hazards.forEach((hz) => { hz.visited = false; });
+  if (level && level.hazards) level.hazards.forEach((hz) => { hz.visited = false; hz.hit = undefined; });
   updateRoundBadge();
   updateStreakUI();
   render();
@@ -1811,10 +1860,29 @@ function stepPhysics(dt) {
 // in the air.
 const PORTAL_CATCH = PORTAL_RADIUS / PX + 0.35;
 
+// the cube's x as of the previous sub-step, so a fast step can't skip a circle
+let prevCubeX = null;
+
+// does the curve pass through this circle at all? sampled finely across the circle
+function curveHitsCircle(hz) {
+  for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.01) {
+    const y = curveAt(x);
+    if (Number.isFinite(y) && Math.hypot(x - hz.x, y - hz.y) <= hz.r) return true;
+  }
+  return false;
+}
+
+// a circle counts as passed once the cube has moved across its x-span, as long
+// as the curve really does pass through that circle
 function markHazardsVisited() {
   if (!level || !level.hazards || !ball) return;
+  const a = prevCubeX === null ? ball.x : prevCubeX;
+  const lo = Math.min(a, ball.x), hi = Math.max(a, ball.x);
+  prevCubeX = ball.x;
   for (const hz of level.hazards) {
-    if (!hz.visited && Math.hypot(ball.x - hz.x, ball.y - hz.y) <= hz.r) hz.visited = true;
+    if (hz.visited || hi < hz.x - hz.r || lo > hz.x + hz.r) continue;
+    if (hz.hit === undefined) hz.hit = curveHitsCircle(hz);
+    if (hz.hit) hz.visited = true;
   }
 }
 
@@ -2030,6 +2098,7 @@ startBtn.addEventListener('click', () => {
     return;
   }
   equationText = eqInput.value;
+  prevCubeX = null;
   trail = [];
   landedAt = 0;
   sound.press();
