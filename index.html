@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=STIX+Two+Text:ital,wght@0,400;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha512-DTOQO9RWCH3ppGqcWaEA1BIZOC6xxalwEsw9c2QQeAIftl+Vegovlnee1c9QX4TctnWMn13TZye+giMm8e2LwA==" crossorigin="anonymous" referrerpolicy="no-referrer">
-<link rel="stylesheet" href="style.css?v=cute-45">
+<link rel="stylesheet" href="style.css?v=cute-59">
 </head>
 <body>
   <div class="scene">
@@ -47,7 +47,9 @@
       <div class="actions">
         <button id="startBtn" class="game-btn game-btn--primary">Start</button>
         <button id="resetBtn" class="game-btn game-btn--secondary">Reset</button>
+        <button id="hintBtn" class="game-btn game-btn--secondary" disabled>Hint</button>
       </div>
+      <button id="skipTutorialBtn" class="skip-link" type="button" hidden>Skip tutorial</button>
     </div>
 
     <div class="overlay" id="result" hidden>
@@ -70,6 +72,7 @@
         </svg>
         <div class="result-title" id="resultTitle">Well done!</div>
         <p class="result-text" id="resultText"></p>
+        <div class="par-chart" id="parChart" hidden></div>
         <button id="resultPrimary" class="game-btn game-btn--primary game-btn--wide">Next level</button>
       </div>
     </div>
@@ -91,15 +94,15 @@
 
       <section class="menu-right" aria-labelledby="howToTitle">
         <figure class="demo">
-          <img src="assets/demo.gif" alt="Gameplay: an equation is typed, the line appears, and the cube slides along it into the portal." />
+          <video src="assets/demo.mp4?v=7" autoplay loop muted playsinline preload="auto" aria-label="Gameplay: the equation -x/3+2 is typed, the line appears through the red circle, and the cube slides along it into the portal."></video>
         </figure>
         <div class="how-to-box">
           <h2 class="how-to-title" id="howToTitle">How to play</h2>
           <ol class="how-to">
-            <li><span class="step">1</span>Type an equation. A line like <span class="math">−0.5<i>x</i> + 3</span>, or a parabola like <span class="math">0.2<i>x</i><sup>2</sup> − 3</span> to send the cube up a hill.</li>
-            <li><span class="step">2</span>Every level has red circles. Your line must pass through each one, or the cube can't reach the portal.</li>
-            <li><span class="step">3</span>Press <b>Start</b>. The cube drops onto your line and slides toward the portal, uphill or downhill.</li>
-            <li><span class="step">4</span>Reach the portal only after passing every red circle. Miss one and it's a fail. <b>Reset</b> restarts the level.</li>
+            <li><span class="step">1</span>Type an equation for the cube's path, like <span class="math">−<i>x</i>/3 + 2</span> or <span class="math">0.2<i>x</i><sup>2</sup> − 3</span>.</li>
+            <li><span class="step">2</span>Your line must pass through every <b>red circle</b> on its way to the portal.</li>
+            <li><span class="step">3</span>Press <b>Start</b>. The cube drops onto your line and slides, uphill or downhill, into the portal.</li>
+            <li><span class="step">4</span>Stuck? After 2 fails <b>Hint</b> unlocks and marks where the line crosses the <i>y</i>-axis. <b>Reset</b> restarts the level.</li>
           </ol>
         </div>
       </section>
@@ -128,6 +131,6 @@
       </div>
     </div>
   </div>
-  <script src="game.js?v=cute-47"></script>
+  <script src="game.js?v=cute-66"></script>
 </body>
 </html>

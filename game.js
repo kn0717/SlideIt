@@ -20,7 +20,7 @@
 //                      cube's position/tilt and its art + expression
 //  Sound               the `sound` module — every SFX (click, press, win...)
 //  Background music    the `music` module — the looping pad/bass/arp
-//  Juice               recordTrail()/drawTrail() — the black line trail
+//  Juice               recordTrail()/drawTrail() — the sword-slash trail
 //                      behind the sliding cube
 //  Landing squash       landingSquash() — the bounce right after touchdown
 //  Hazards              drawHazards() — the forbidden red circles
@@ -89,6 +89,10 @@ const streakBadgeEl = document.getElementById('streakBadge');
 function updateRoundBadge() {
   if (dailyMode) {
     roundBadgeEl.textContent = 'Daily challenge';
+    return;
+  }
+  if (tutorialStep) {
+    roundBadgeEl.textContent = 'Tutorial';
     return;
   }
   // rebuild around the same <span id="roundNum"> node (detached and
@@ -1420,35 +1424,75 @@ const music = (() => {
   };
 })();
 
-// ---------- Juice: black line trail ----------
+// ---------- Juice: sword-slash trail ----------
 let trail = [];
 let landedAt = 0;
 const TRAIL_LENGTH = 70;
 
 function recordTrail() {
   if (!onCurve || !ball) return;
+  // follow the cube's centre, not the point it rests on, so the slash comes
+  // out of the cube itself
+  const pose = getCubePose();
   const last = trail[trail.length - 1];
-  if (last && Math.hypot(last.x - ball.x, last.y - ball.y) < 0.08) return;
-  trail.push({ x: ball.x, y: ball.y });
+  if (last && Math.hypot(last.x - pose.x, last.y - pose.y) < 0.08) return;
+  trail.push({ x: pose.x, y: pose.y });
   if (trail.length > TRAIL_LENGTH) trail.shift();
 }
 
+// sword-slash trail: a tapered, glowing ribbon that is thin at the tail and
+// full width at the cube, with a bright white edge down the middle
 function drawTrail() {
-  if (trail.length < 2) return;
+  if (trail.length < 3) return;
+  const [tr, tg, tb] = trailRGB();
+  const pts = trail.map((p) => toPx(p.x, p.y));
+  const n = pts.length;
+  const left = [];
+  const right = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(n - 1, i + 1)];
+    let dx = b.px - a.px;
+    let dy = b.py - a.py;
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len; dy /= len;
+    const k = i / (n - 1);
+    const half = 1 + 15 * Math.pow(k, 1.3); // taper to a point at the tail
+    const cx = pts[i].px;
+    const cy = pts[i].py;
+    left.push([cx - dy * half, cy + dx * half]);
+    right.push([cx + dy * half, cy - dx * half]);
+  }
+  const first = pts[0];
+  const last = pts[n - 1];
+  const grad = ctx.createLinearGradient(first.px, first.py, last.px, last.py);
+  grad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+  grad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, 0.85)`);
+  ctx.save();
+  ctx.shadowColor = `rgba(${tr}, ${tg}, ${tb}, 0.8)`;
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.moveTo(left[0][0], left[0][1]);
+  for (let i = 1; i < n; i++) ctx.lineTo(left[i][0], left[i][1]);
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.restore();
+
+  // bright core along the middle of the slash
+  ctx.save();
   ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let k = 1; k < trail.length; k++) {
-    const a = toPx(trail[k - 1].x, trail[k - 1].y);
-    const b = toPx(trail[k].x, trail[k].y);
-    const fade = k / trail.length;
-    const [tr, tg, tb] = trailRGB();
-    ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, ${0.35 * fade})`;
-    ctx.lineWidth = 3 + 6 * fade;
+  for (let i = Math.floor(n * 0.35); i < n - 1; i++) {
+    const k = i / (n - 1);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * k})`;
+    ctx.lineWidth = 1 + 3 * k;
     ctx.beginPath();
-    ctx.moveTo(a.px, a.py - 5);
-    ctx.lineTo(b.px, b.py - 5);
+    ctx.moveTo(pts[i].px, pts[i].py);
+    ctx.lineTo(pts[i + 1].px, pts[i + 1].py);
     ctx.stroke();
   }
+  ctx.restore();
 }
 
 // ---------- Landing squash ----------
@@ -1463,8 +1507,28 @@ function landingSquash() {
 // ---------- Hazards ----------
 // forbidden circles the curve must avoid; drawn under the curve so the line
 // crossing through one still looks like a clear rule violation, not a secret
+function drawHintIntercept() {
+  if (!hintShown || hintIntercept === null) return;
+  const { px, py } = toPx(0, hintIntercept);
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(px, py, 8 + 4 * pulse, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(251, 111, 146, ${0.35 + 0.3 * pulse})`;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(px, py, 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#fb6f92';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#3b2a4a';
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawHazards() {
   if (!level || !level.hazards) return;
+  const hintTarget = hintShown ? level.hazards.find((hz) => !hz.visited) : null;
   for (const hz of level.hazards) {
     const { px, py } = toPx(hz.x, hz.y);
     const r = hz.r * PX;
@@ -1473,9 +1537,20 @@ function drawHazards() {
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(214, 61, 61, 0.2)';
     ctx.fill();
-    ctx.setLineDash([7, 6]);
-    ctx.strokeStyle = 'rgba(176, 42, 42, 0.85)';
-    ctx.lineWidth = 3;
+    if (failed && !hz.visited) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(176, 42, 42, 1)';
+      ctx.lineWidth = 5;
+    } else if (hz === hintTarget) {
+      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = `rgba(255, 143, 171, ${0.6 + 0.4 * pulse})`;
+      ctx.lineWidth = 6 + 4 * pulse;
+    } else {
+      ctx.setLineDash([7, 6]);
+      ctx.strokeStyle = 'rgba(176, 42, 42, 0.85)';
+      ctx.lineWidth = 3;
+    }
     ctx.stroke();
     ctx.restore();
   }
@@ -1486,6 +1561,7 @@ function drawHazards() {
 function render(dt = 0) {
   drawGrid();
   drawHazards();
+  drawHintIntercept();
   drawCurve();
   drawTrail(dt);
   drawPortal(dt);
@@ -1683,8 +1759,38 @@ function newLevel() {
   throw new Error('could not build a solvable level');
 }
 
+let levelFails = 0;
+let hintShown = false;
+const hintBtn = document.getElementById('hintBtn');
+// the hint reveals where the answer curve crosses the y-axis
+let hintIntercept = null;
+function hintInterceptText() {
+  try {
+    const v = compileEquation(level.answer)(0);
+    if (!Number.isFinite(v)) return null;
+    hintIntercept = Math.round(v * 100) / 100;
+    return `Hint: the line crosses the y-axis at y = ${hintIntercept}. Look for the pulsing dot.`;
+  } catch (e) {
+    return null;
+  }
+}
+hintBtn.addEventListener('click', () => {
+  const wasTutorialHint = tutorialStep === 4;
+  if (wasTutorialHint) setTutorialStep(5);
+  hintShown = true;
+  sound.click();
+  const base = hintInterceptText() || 'Hint: aim the line through the glowing red circle.';
+  statusMsg.textContent = wasTutorialHint
+    ? base + ' Step 5: click Reset to begin Level 1.'
+    : base;
+});
+
 function beginLevel(message, keepEquation = false) {
   clearTimeout(resultTimer);
+  levelFails = 0;
+  hintShown = false;
+  hintIntercept = null;
+  hintBtn.disabled = true;
   hideResult();
   running = false;
   onCurve = false;
@@ -1719,8 +1825,67 @@ function beginLevel(message, keepEquation = false) {
 }
 
 // a brand new layout (first load and after "Next level")
+// the very first level of a new game: one straight line, one circle, plus a
+// plain-language hint. Its answer is y = -x/3 + 2, which passes the circle at
+// (0, 2) on its way from the start (-6, 4) to the portal (6, 0).
+const TUTORIAL_LEVEL = {
+  startX: -6, startY: 6, portalX: 6, portalY: 0,
+  hazards: [{ x: 0, y: 2, r: 0.7 }],
+  answer: '(-0.333333)*x+(2)'
+};
+let tutorialPending = false;
+let tutorialStep = 0; // 0 when no tutorial is running, otherwise 1..3
+const TUTORIAL_ANSWER = '-x/3+2';
+const TUTORIAL_MESSAGES = {
+  1: 'Step 1: type the equation shown in grey in the box.',
+  2: 'Step 2: click Start to drop the cube.',
+  3: 'Step 3: watch the cube slide. Pass through the red circle to reach the portal.',
+  4: 'Step 4: Hint unlocks after 2 fails and shows where the line crosses the y-axis. Click Hint now.',
+  5: 'Step 5: Reset restarts the level. Click Reset to begin Level 1.'
+};
+const TUTORIAL_TARGETS = { 1: '.eq-field', 2: '#startBtn', 4: '#hintBtn', 5: '#resetBtn' };
+const skipTutorialBtn = document.getElementById('skipTutorialBtn');
+const DEFAULT_PLACEHOLDER = eqInput.placeholder;
+let tutorialWon = false;
+
+function setTutorialStep(n) {
+  tutorialStep = n;
+  document.querySelectorAll('.tutorial-highlight').forEach((el) => el.classList.remove('tutorial-highlight'));
+  if (n && TUTORIAL_TARGETS[n]) document.querySelector(TUTORIAL_TARGETS[n]).classList.add('tutorial-highlight');
+  if (n) statusMsg.textContent = TUTORIAL_MESSAGES[n];
+  eqInput.placeholder = n ? TUTORIAL_ANSWER : DEFAULT_PLACEHOLDER;
+  if (n === 4) hintBtn.disabled = false;
+  skipTutorialBtn.hidden = !n;
+  updateRoundBadge();
+}
+
+function endTutorial() {
+  tutorialPending = false;
+  setTutorialStep(0);
+}
+
+// the tutorial is not a level: from here the next level shown is Level 1
+function startLevelOne() {
+  endTutorial();
+  tutorialWon = false;
+  round = 1;
+  levelRetried = false;
+  newLevel();
+  beginLevel('Enter an equation and press Start');
+}
+
+skipTutorialBtn.addEventListener('click', () => startLevelOne());
+
 function setupRound() {
   levelRetried = false;
+  if (tutorialPending && !dailyMode) {
+    tutorialPending = false;
+    level = JSON.parse(JSON.stringify(TUTORIAL_LEVEL));
+    parLen = computePar(level.startX, level.startY, level.portalX, level.portalY);
+    beginLevel('');
+    setTutorialStep(1);
+    return;
+  }
   newLevel();
   beginLevel('Enter an equation and press Start');
 }
@@ -1730,6 +1895,7 @@ function setupRound() {
 function retryLevel() {
   levelRetried = true;
   beginLevel('Same level. Adjust your equation and press Start', true);
+  if (tutorialStep) setTutorialStep(eqInput.value.trim() ? 2 : 1);
   try {
     equationFn = compileEquation(eqInput.value);
     equationText = eqInput.value;
@@ -1890,15 +2056,30 @@ function checkPortal() {
   const pose = getCubePose();
   if (Math.hypot(pose.x - portal.x, pose.y - portal.y) >= PORTAL_CATCH) return;
   if (level.hazards && level.hazards.some((hz) => !hz.visited)) {
-    failLevel('You reached the portal without passing through every red circle.');
+    const missed = level.hazards.filter((hz) => !hz.visited).length;
+    failLevel(missed === 1
+      ? 'You missed a red circle. The one that is still outlined is the one to hit.'
+      : `You missed ${missed} red circles. Each one still outlined must be hit.`);
     return;
   }
   running = false;
   statusMsg.textContent = 'Portal reached!';
+  trail = []; // the slash vanishes as the cube is pulled into the portal
   absorb = { startTime: Date.now(), duration: 550, pose };
   sound.portal();
   triggerBurst(portal.x, portal.y);
   resetBtn.disabled = true;
+
+  if (tutorialStep) {
+    // the tutorial is not a level: no result card, no win counted. Carry on
+    // to the Hint and Reset steps so both buttons get explained
+    resultTimer = setTimeout(() => {
+      resetBtn.disabled = false;
+      setTutorialStep(4);
+      statusMsg.textContent = 'You did it! ' + TUTORIAL_MESSAGES[4];
+    }, absorb.duration + 250);
+    return;
+  }
 
   totalWins += 1;
   saveNum('slideit-wins', totalWins);
@@ -1981,8 +2162,14 @@ function failLevel(reason) {
   running = false;
   failed = true;
   stoppedFor = 0;
+  levelFails += 1;
+  hintBtn.disabled = levelFails < 2 && !tutorialStep;
   statusMsg.textContent = reason;
   if (!everLanded) sound.fall();
+  if (tutorialStep === 3) {
+    setTutorialStep(4);
+    return;
+  }
   resultTimer = setTimeout(() => showResult(false, reason), 700);
 }
 
@@ -1995,12 +2182,24 @@ const resultText = document.getElementById('resultText');
 const resultPrimary = document.getElementById('resultPrimary');
 let resultSuccess = false;
 
-// a rough par comparison: not "right" or "wrong", just whether the typed
-// equation was shorter or longer than the straight line that would do
-function parNote() {
+// par bar chart: equation length (characters) vs the par yardstick
+const parChart = document.getElementById('parChart');
+function renderParChart(show) {
+  parChart.hidden = !show;
+  if (!show) return;
   const len = equationText.replace(/\s+/g, '').replace(/^y=/i, '').length;
-  if (len <= parLen) return ` Par: ${parLen} chars — yours: ${len} (at or under par!)`;
-  return ` Par: ${parLen} chars — yours: ${len} (${len - parLen} over par).`;
+  const max = Math.max(len, parLen, 1);
+  const over = len - parLen;
+  const verdict = over <= 0 ? 'At or under par!' : `${over} over par`;
+  const row = (label, val, cls) =>
+    `<div class="par-row"><span class="par-label">${label}</span>` +
+    `<span class="par-track"><span class="par-bar ${cls}" style="width:${Math.max(6, (val / max) * 100)}%"></span></span>` +
+    `<span class="par-val">${val}</span></div>`;
+  parChart.innerHTML =
+    '<div class="par-title">Equation length (characters)</div>' +
+    row('Par', parLen, 'par-bar--par') +
+    row('You', len, over <= 0 ? 'par-bar--good' : 'par-bar--over') +
+    `<div class="par-verdict ${over <= 0 ? 'good' : 'over'}">${verdict}</div>`;
 }
 
 function showResult(success, reason) {
@@ -2009,9 +2208,13 @@ function showResult(success, reason) {
   resultTitle.textContent = success ? 'Well done!' : 'So close!';
   if (success) {
     const place = dailyMode ? 'Daily Challenge' : `Level ${round}`;
-    resultText.textContent = `${place} cleared! The cube made it into the portal.` + parNote();
+    const praise = ['Nice line!', 'Right on the curve!', 'The cube is home!', 'Beautiful solve!'][Math.floor(Math.random() * 4)];
+    const streakNote = !dailyMode && streak >= 3 ? ` Streak x${streak}!` : '';
+    resultText.textContent = `${praise} ${place} cleared.${streakNote}`;
+    renderParChart(true);
   } else {
     resultText.textContent = `${reason} Try a different equation.`;
+    renderParChart(false);
   }
   resultPrimary.textContent = success ? (dailyMode ? 'Back to menu' : 'Next level') : 'Try again';
   resultEl.hidden = false;
@@ -2030,6 +2233,11 @@ resultPrimary.addEventListener('click', () => {
     dailyMode = false;
     rng = Math.random;
     startScreen.hidden = false;
+    return;
+  }
+  if (resultSuccess && tutorialWon) {
+    tutorialWon = false;
+    setupRound();
     return;
   }
   if (resultSuccess) {
@@ -2095,6 +2303,7 @@ startBtn.addEventListener('click', () => {
     statusMsg.textContent = 'Your line must pass through every red circle. Try a different equation.';
     sound.lose();
     equationFn = null;
+    if (tutorialStep === 2) setTutorialStep(4);
     return;
   }
   equationText = eqInput.value;
@@ -2109,10 +2318,15 @@ startBtn.addEventListener('click', () => {
   ball.vy = 0;
   statusMsg.textContent = 'Cube is falling...';
   running = true;
+  if (tutorialStep === 2) setTutorialStep(3);
 });
 
 resetBtn.addEventListener('click', () => {
-  if (absorb) return; // the cube is already going into the portal
+  if (absorb && !tutorialStep) return; // the cube is already going into the portal
+  if (tutorialStep) {
+    startLevelOne();
+    return;
+  }
   retryLevel();
 });
 
@@ -2127,7 +2341,10 @@ function updateEqPreview() {
   const raw = eqInput.value.trim();
   eqPreview.innerHTML = raw ? `<i>y</i> = ${typesetHTML(raw)}` : '';
 }
-eqInput.addEventListener('input', updateEqPreview);
+eqInput.addEventListener('input', () => {
+  updateEqPreview();
+  if (tutorialStep === 1 && eqInput.value.trim()) setTutorialStep(2);
+});
 
 // any button gets a soft click; the first gesture also unlocks audio and
 // starts the background music
@@ -2179,6 +2396,7 @@ document.getElementById('newGameBtn').addEventListener('click', () => {
   dailyMode = false;
   rng = Math.random;
   round = 1;
+  tutorialPending = true;
   setupRound();
   enterGame();
 });
@@ -2209,7 +2427,7 @@ const CUBE_SKINS = [
   { id: 'midnight', name: 'Midnight', hue: 240, req: 'Reach a streak of 15', unlocked: () => bestStreak >= 15 }
 ];
 const TRAIL_SKINS = [
-  { id: 'ink', name: 'Ink', rgb: [0, 0, 0], req: 'Always available', unlocked: () => true },
+  { id: 'ink', name: 'Pinks', rgb: [251, 111, 146], req: 'Always available', unlocked: () => true },
   { id: 'sky', name: 'Sky', rgb: [120, 180, 255], req: 'Reach a streak of 2', unlocked: () => bestStreak >= 2 },
   { id: 'mintTrail', name: 'Mint', rgb: [96, 201, 160], req: 'Reach a streak of 3', unlocked: () => bestStreak >= 3 },
   { id: 'violet', name: 'Violet', rgb: [157, 92, 236], req: 'Reach a streak of 5', unlocked: () => bestStreak >= 5 },

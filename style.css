@@ -365,7 +365,8 @@ canvas:active {
 
 .actions {
   display: flex;
-  gap: 10px;
+  gap: 20px;
+  padding: 10px 10px 12px;
 }
 
 .game-btn {
@@ -411,7 +412,8 @@ canvas:active {
 .game-btn:focus-visible,
 .sound-toggle:focus-visible,
 .back-btn:focus-visible {
-  outline: 3px dashed var(--thistle-deep);
+  outline: 2px dashed var(--thistle-deep);
+  border-radius: 16px;
   outline-offset: 4px;
 }
 
@@ -662,15 +664,16 @@ canvas:active {
 .demo {
   --demo-room: calc(100dvh - 2 * clamp(16px, 4vh, 40px) - 250px);
   margin: 0 auto;
-  width: min(100%, var(--demo-room) * 1.6);
+  width: min(100%, var(--demo-room) * 1.7778);
   overflow: hidden;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 9;
   background: var(--paper);
   border: none;
   border-radius: 0;
 }
 
-.demo img {
+.demo img,
+.demo video {
   display: block;
   width: 100%;
   height: 100%;
@@ -1022,3 +1025,36 @@ canvas:active {
     font-size: 0.85rem;
   }
 }
+
+/* tutorial: the control the current step asks for */
+.tutorial-highlight {
+  outline: 3px dashed var(--thistle-deep);
+  outline-offset: 8px;
+}
+
+.skip-link {
+  align-self: center;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+  background: none;
+  border: none;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* par bar chart */
+.par-chart{margin:10px 0 14px;padding:10px 12px;background:#fff7fa;border:2px solid #3b2a4a;border-radius:12px;text-align:left}
+.par-title{font-size:12px;font-weight:600;color:#3b2a4a;margin-bottom:6px}
+.par-row{display:flex;align-items:center;gap:8px;margin:4px 0}
+.par-label{width:34px;font-size:13px;font-weight:600;color:#3b2a4a}
+.par-track{flex:1;height:16px;background:#ffe5ec;border-radius:8px;overflow:hidden}
+.par-bar{display:block;height:100%;border-radius:8px}
+.par-bar--par{background:#ffb3c6}
+.par-bar--good{background:#5cc98b}
+.par-bar--over{background:#fb6f92}
+.par-val{width:26px;text-align:right;font-size:13px;font-weight:600;color:#3b2a4a}
+.par-verdict{margin-top:6px;font-size:13px;font-weight:600;text-align:center}
+.par-verdict.good{color:#2f9e63}
+.par-verdict.over{color:#d6406a}
