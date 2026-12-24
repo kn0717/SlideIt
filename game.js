@@ -5,12 +5,16 @@
 // straight to it without reading the rest of the file.
 //
 //  Setup              canvas/ctx, COLORS palette, resize, round & streak
-//                      badge DOM refs + updaters, world<->pixel conversions
-//  Equation parsing    compileEquation() — the typed string -> a callable fn
-//  Drawing             drawGrid()/drawAxisLabels() — the paper + grid lines
-//  Maths typesetting   parseMath()/typesetHTML()/drawMath() — turns the raw
-//                      equation into real fractions/radicals/exponents, for
-//                      both the HTML preview and the canvas curve label
+//                      badge DOM refs + updaters, world<->pixel conversions,
+//                      measureFreeArea()/centreView() — keeping the game out
+//                      from behind the panel, on phones above all
+//  Equation parsing    parseMath() — the typed string -> a small tree, and
+//                      compileEquation() — that tree -> a callable fn
+//  Drawing             drawPaper()/drawGrid()/drawAxisLabels() — the paper,
+//                      its lines and its numbers
+//  Maths typesetting   typesetHTML()/layoutMath() — the same tree as real
+//                      fractions/radicals/exponents, for the HTML preview
+//                      and the label on the curve
 //  Curve               drawCurve() — the equation's line itself
 //  Portal & cube sizing PORTAL_RADIUS/CUBE_SIZE
 //  pixelfx             PFX loader, makePixelfxLayer()/stepPixelfxLayer(),
@@ -23,7 +27,7 @@
 //  Juice               recordTrail()/drawTrail() — the sword-slash trail
 //                      behind the sliding cube
 //  Landing squash       landingSquash() — the bounce right after touchdown
-//  Hazards              drawHazards() — the forbidden red circles
+//  Hazards              drawHazards() — the red circles to pass through
 //  Render                render() — the one place draw order is decided
 //  Round setup          newLevel()/placeHazards()/beginLevel()/setupRound()/
 //                      retryLevel() — building a level and starting it
@@ -34,10 +38,10 @@
 //  Events                every addEventListener: Start/Reset, the equation
 //                      input, sound toggle
 //  Main menu             enterGame(), New game/Daily challenge buttons
-//  Skins                 SKINS list + renderSkinGrid() + the sheets (credits
-//                      etc.) open/close wiring
+//  Skins                 the lists of skins + renderSkinGrid() + opening and
+//                      closing the sheets (skins, credits)
 //  Drag to pan           mouse/touch handlers that pan the camera
-//  Init                  the three calls that actually start the game
+//  Init                  startGame() — what runs when the page opens
 // ======================================================================
 
 // ---------- Setup ----------
@@ -47,10 +51,6 @@ const ctx = canvas.getContext('2d');
 // a monochrome pink ramp — blush paper, pink-rouge accents, the portal
 // carrying the only blue in the whole game
 const COLORS = {
-  thistle: '#ffc2d1', // pastel-pink
-  thistleDeep: '#fb6f92', // petal-rouge
-  petal: '#ffb3c6', // cherry-blossom
-  pink: '#ff8fab', // cotton-candy
   icy: '#bde0fe', // kept only for the cube's sweat-drop — a sweat drop reads as blue whatever the theme
   ink: '#3b2a4a',
   inkSoft: '#6b5a7b',
@@ -63,20 +63,74 @@ const COLORS = {
 // pixel ratio so lines and text stay sharp on high-DPI screens
 let viewW = 0;
 let viewH = 0;
+let pixelRatio = 1;
 
-let PX = 32; // pixels per unit; smaller on narrow screens so a whole level fits
+const FULL_PX = 32; // pixels per unit, wherever there's room for that
+let PX = FULL_PX;
+let screenPX = FULL_PX; // the usual scale for this screen: smaller on a narrow one so a whole level fits
+const MIN_PX = 10; // the furthest centreView() may zoom out from that
+
+const panelEl = document.querySelector('.panel');
+
+// where the panel is, in canvas pixels. It grows and shrinks with what's in it,
+// so it's read again for each frame and each time a level is laid out.
+let panelBox = { left: 0, top: 0, right: 0, bottom: 0 };
+function readPanelBox() {
+  const origin = canvas.getBoundingClientRect();
+  const { left, top, right, bottom } = panelEl.getBoundingClientRect();
+  panelBox = { left: left - origin.left, top: top - origin.top, right: right - origin.left, bottom: bottom - origin.top };
+}
+
+// The panel hides part of the graph. freeArea is the biggest part it leaves
+// open, in canvas pixels: beside it on a wide screen, under it on a phone.
+// On a small screen (tight) the panel reaches the middle, where the view would
+// normally sit, so the game is centred in the free area instead.
+let freeArea = { left: 0, top: 0, w: 0, h: 0 };
+let tight = false;
+let panelNear = false; // is it close to the middle, where the camera keeps the cube during a run?
+const PANEL_GROWTH = 72; // a typed equation and a longer message make it taller
+const MIN_FREE_H = 164; // the least height under the panel that's worth playing in
+const BACK_BTN = { w: 104, h: 54 }; // the corner taken up by the Back button
+
+function measureFreeArea() {
+  readPanelBox();
+  const right = panelBox.right + 6; // 6 for the panel's shadow
+  const bottom = panelBox.bottom + 6;
+  const beside = viewW - right;
+  const under = viewH - bottom - PANEL_GROWTH;
+  tight = right > viewW / 2 - 30;
+  // half the cube is 25 across and all of it 50 tall, with 100 to spare because the camera lags
+  panelNear = tight || (right > viewW / 2 - 125 && bottom + PANEL_GROWTH > viewH / 2 - 150);
+  if (beside < 100 || (under > MIN_FREE_H && viewW * under > beside * (viewH - BACK_BTN.h))) {
+    // on the shortest screens there's no room to allow for all of the growth
+    const top = Math.max(bottom, Math.min(bottom + PANEL_GROWTH, viewH - MIN_FREE_H));
+    freeArea = { left: 0, top: Math.min(top, viewH - 110), w: viewW };
+    freeArea.h = viewH - freeArea.top;
+  } else {
+    freeArea = { left: right, top: BACK_BTN.h, w: beside, h: viewH - BACK_BTN.h };
+  }
+  const across = tight ? freeArea.w : viewW;
+  screenPX = across < 700 ? Math.max(14, Math.min(FULL_PX, Math.round(across / 24))) : FULL_PX;
+  PX = screenPX;
+}
 
 function resizeCanvas() {
-  const dpr = window.devicePixelRatio || 1;
+  pixelRatio = window.devicePixelRatio;
   viewW = canvas.clientWidth;
   viewH = canvas.clientHeight;
-  PX = viewW < 700 ? Math.max(14, Math.min(32, Math.round(viewW / 24))) : 32;
-  canvas.width = Math.round(viewW * dpr);
-  canvas.height = Math.round(viewH * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  measureFreeArea();
+  canvas.width = Math.round(viewW * pixelRatio);
+  canvas.height = Math.round(viewH * pixelRatio);
 }
 resizeCanvas();
-window.addEventListener('resize', resizeCanvas);
+function refit() {
+  const view = camX !== homeX || camY !== homeY ? { camX, camY } : null;
+  resizeCanvas();
+  if (!level) return;
+  centreView(); // e.g. a phone turned on its side
+  if (view) ({ camX, camY } = view); // dragged, or following the cube: stay there
+}
+window.addEventListener('resize', refit);
 const eqInput = document.getElementById('eqInput');
 const startBtn = document.getElementById('startBtn');
 const resetBtn = document.getElementById('resetBtn');
@@ -116,12 +170,12 @@ function updateStreakUI() {
   streakNumEl.textContent = streak;
 }
 
-const GRID_MIN = -1000;
-const GRID_MAX = 1000;
-
 // camera center, in world units (where the view is currently looking)
 let camX = 0;
 let camY = 0;
+// where it rests at the start of a level, set by centreView()
+let homeX = 0;
+let homeY = 0;
 // follows the cube automatically while it's sliding; a manual drag during a
 // run switches it off until the next level, so the player always keeps control
 let autoFollow = true;
@@ -153,20 +207,92 @@ function toWorld(px, py) {
   };
 }
 
+// how far the middle of the free area is from the middle of the screen, in units
+function freeOffset() {
+  return {
+    dx: (freeArea.left + freeArea.w / 2 - viewW / 2) / PX,
+    dy: (freeArea.top + freeArea.h / 2 - viewH / 2) / PX
+  };
+}
+
+// everything that has to stay in view: the cube, the portal, the circles, and the
+// hint's dot once it's shown
+function levelSpots() {
+  const half = CUBE_SIZE / 2 / PX;
+  return [
+    { x: level.startX, y: level.startY + half, r: half },
+    { x: level.portalX, y: level.portalY, r: PORTAL_RADIUS / PX },
+    ...level.hazards,
+    ...(hintIntercept === null ? [] : [{ x: 0, y: hintIntercept, r: 12 / PX }])
+  ];
+}
+
+// the smallest box around all of those: its middle and its size
+function levelBox() {
+  const spots = levelSpots();
+  const left = Math.min(...spots.map((s) => s.x - s.r));
+  const right = Math.max(...spots.map((s) => s.x + s.r));
+  const bottom = Math.min(...spots.map((s) => s.y - s.r));
+  const top = Math.max(...spots.map((s) => s.y + s.r));
+  return { x: (left + right) / 2, y: (bottom + top) / 2, w: right - left, h: top - bottom };
+}
+
+// Puts the middle of the graph in the middle of the screen, or of the free area
+// on a small screen. If part of the level would be hidden there, the whole level
+// is fitted into the free area instead, zooming out if it has to. That happens
+// in the tutorial and the daily challenge, whose levels are the same on every
+// screen, and when a phone is turned on its side during a level.
+function centreView() {
+  readPanelBox();
+  PX = screenPX;
+  let { dx, dy } = freeOffset();
+  camX = tight ? -dx : 0;
+  camY = tight ? dy : 0;
+  // the panel can get taller, by as much as the free area allows for
+  const grow = freeArea.left ? PANEL_GROWTH : Math.max(0, Math.min(PANEL_GROWTH, freeArea.top - panelBox.bottom));
+  if (levelSpots().some((s) => isHidden(toPx(s.x, s.y), s.r * PX - 1, grow))) {
+    let box = levelBox();
+    while (PX > MIN_PX && (box.w * PX > freeArea.w || box.h * PX > freeArea.h)) {
+      PX--;
+      box = levelBox();
+    }
+    ({ dx, dy } = freeOffset());
+    camX = box.x - dx;
+    camY = box.y + dy;
+  }
+  homeX = camX;
+  homeY = camY;
+  curveLabel = null; // it was placed for the view before
+}
+
+// is this spot on the canvas behind the panel or the Back button?
+// growPx allows for the panel getting taller later on
+function isCovered(px, py, margin, growPx = 0) {
+  return (px > viewW - BACK_BTN.w - margin && py < BACK_BTN.h + margin) ||
+    (px > panelBox.left - margin && px < panelBox.right + margin &&
+     py > panelBox.top - margin && py < panelBox.bottom + margin + growPx);
+}
+
+// is it covered, or off the screen?
+function isHidden({ px, py }, margin, growPx = 0) {
+  return px < margin || px > viewW - margin || py < margin || py > viewH - margin ||
+    isCovered(px, py, margin, growPx);
+}
+
 let round = 1;
 let equationFn = null;
 let parLen = 0; // this level's "par" equation length, set by newLevel()
 let dailyMode = false;
 
-function loadNum(key, fallback) {
+function loadCount(key) {
   try {
     const v = parseInt(localStorage.getItem(key), 10);
-    return Number.isFinite(v) ? v : fallback;
+    return Number.isFinite(v) && v > 0 ? v : 0;
   } catch (e) {
-    return fallback;
+    return 0;
   }
 }
-function saveNum(key, v) {
+function saveCount(key, v) {
   try {
     localStorage.setItem(key, String(v));
   } catch (e) {
@@ -175,56 +301,213 @@ function saveNum(key, v) {
 }
 
 let streak = 0;
-let bestStreak = loadNum('slideit-best-streak', 0);
-let levelRetried = false; // true once Reset/Try again has touched the current level
-let dailyWins = loadNum('slideit-daily-wins', 0);
-let totalWins = loadNum('slideit-wins', 0);
+let levelRetried = false; // true once Reset, Try again or Hint is used on the current level
+
+// what the skins are unlocked with. Read again before each change and each time
+// the skins are shown, because the game may be open in another tab as well.
+let bestStreak = 0;
+let dailyWins = 0;
+let totalWins = 0;
+function readProgress() {
+  bestStreak = Math.max(bestStreak, loadCount('slideit-best-streak'));
+  dailyWins = Math.max(dailyWins, loadCount('slideit-daily-wins'));
+  totalWins = Math.max(totalWins, loadCount('slideit-wins'));
+}
+readProgress();
+
 let running = false;
 let ball = null;
 let portal = null;
-let gravity = 9.8;
+const gravity = 9.8;
 let onCurve = false;
 let absorb = null; // { startTime, duration, pose } while the cube is being pulled into the portal
 let failed = false; // missed the portal; the cube stays scared until the level restarts
 let ballAngle = 0; // cube tilt (radians) kept while airborne after leaving the curve
 
 // ---------- Equation parsing ----------
-// Only digits, x, + - * / ^ ( ) , . and a small function whitelist are allowed,
-// so the expression handed to new Function can't contain arbitrary code.
+// parseMath() reads what was typed into a small tree, and compileEquation()
+// turns that tree into the function the cube slides on. The preview and the
+// label are drawn from the same tree, so the line is always the one shown.
 const ALLOWED_FNS = ['sqrt', 'sin', 'cos', 'tan', 'abs', 'log', 'pow', 'min', 'max'];
+const FNS_WITH_COMMAS = ['pow', 'min', 'max']; // these take more than one number
 const FN_LIST_TEXT = 'sin, cos, tan, sqrt, abs, log';
+const INCOMPLETE = 'That equation looks incomplete. Check for a missing number or bracket.';
+const NO_COMMAS = 'Use a dot for decimals, like 0.5x.';
 
-function compileEquation(raw) {
-  // accept a typed "y =" prefix, superscript powers like x² / x³, and pi
-  let expr = raw.trim()
+// one spelling for everything: no "y =" in front, x^2 for x², and plain signs
+// for the − × ÷ that come with an equation copied from a page
+function tidyEquation(raw) {
+  return raw.trim()
     .replace(/^y\s*=\s*/i, '')
     .replace(/²/g, '^2')
     .replace(/³/g, '^3')
-    .replace(/X/g, 'x')
-    .replace(/π|pi/gi, `(${Math.PI})`);
+    .replace(/\*\*/g, '^')
+    .replace(/[−–]/g, '-')
+    .replace(/[×·]/g, '*')
+    .replace(/÷/g, '/');
+}
+
+const MATH_WORDS = [...ALLOWED_FNS, 'pi'];
+function tokenizeMath(s) {
+  const tokens = [];
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (/[0-9.]/.test(ch)) {
+      const m = s.slice(i).match(/^(\d+\.?\d*|\.\d+|\.)/);
+      tokens.push({ type: 'num', v: m[0] });
+      i += m[0].length;
+      continue;
+    }
+    if (/[a-z]/i.test(ch)) {
+      const rest = s.slice(i, i + 4).toLowerCase();
+      const word = MATH_WORDS.find((w) => rest.startsWith(w));
+      if (word === 'pi') tokens.push({ type: 'const', v: 'π' });
+      else if (word) tokens.push({ type: 'func', name: word });
+      else if (/x/i.test(ch)) tokens.push({ type: 'var' });
+      i += word ? word.length : 1;
+      continue;
+    }
+    if (ch === 'π') tokens.push({ type: 'const', v: 'π' });
+    else if ('+-*/^(),'.includes(ch)) tokens.push({ type: ch });
+    i++; // a space, or something compileEquation() refuses
+  }
+  return tokens;
+}
+
+// a small recursive-descent parser: + and - lowest, then * and / (written out or
+// implied, as in 2x), then a minus sign, then ^, which groups from the right.
+// Half-typed equations are parsed too, for the preview. `error` says what's wrong
+// with one, and is null once it can be drawn as a line.
+function parseMath(raw) {
+  const tokens = tokenizeMath(tidyEquation(raw));
+  let pos = 0;
+  let error = null;
+  const at = (type) => tokens[pos] && tokens[pos].type === type;
+  const eat = () => tokens[pos++];
+  const startsFactor = (t) => t && (t.type === 'num' || t.type === 'var' || t.type === 'const' || t.type === 'func' || t.type === '(');
+  const problem = (message) => { error = error || message; };
+  const missing = () => { problem(INCOMPLETE); return { t: 'num', v: '' }; };
+
+  function parseExpr() {
+    let node = parseTerm();
+    while (at('+') || at('-')) {
+      const op = eat().type;
+      node = { t: op === '+' ? 'add' : 'sub', a: node, b: parseTerm() };
+    }
+    return node;
+  }
+  function parseTerm() {
+    let node = parseUnary();
+    for (;;) {
+      if (at('*')) { eat(); node = mulWith(node, parseUnary()); continue; }
+      if (at('/')) { eat(); node = { t: 'div', a: node, b: parseUnary() }; continue; }
+      if (startsFactor(tokens[pos])) {
+        // 2x and 2(x+1) are products, but x2 is more likely a slip for x^2
+        if (at('num') && ![')', 'const'].includes(tokens[pos - 1].type)) {
+          problem(`Something is missing before "${tokens[pos].v}", like + - * or ^.`);
+        }
+        node = mulWith(node, parseUnary());
+        continue;
+      }
+      break;
+    }
+    return node;
+  }
+  function mulWith(a, b) {
+    if (a.t === 'mul') { a.items.push(b); return a; }
+    return { t: 'mul', items: [a, b] };
+  }
+  function parseUnary() {
+    if (at('-')) { eat(); return { t: 'neg', a: parseUnary() }; }
+    if (at('+')) { eat(); return parseUnary(); }
+    return parsePow();
+  }
+  function parsePow() {
+    let node = parseAtom();
+    if (at('^')) { eat(); node = { t: 'pow', a: node, b: parseUnary() }; }
+    return node;
+  }
+  function parseAtom() {
+    const tok = eat();
+    if (!tok) return missing();
+    if (tok.type === 'num') {
+      if (tok.v === '.') problem(INCOMPLETE);
+      return { t: 'num', v: tok.v };
+    }
+    if (tok.type === 'var') return { t: 'var' };
+    if (tok.type === 'const') return { t: 'const', v: tok.v };
+    if (tok.type === 'func') {
+      const args = [];
+      if (at('(')) {
+        eat();
+        if (!at(')')) {
+          args.push(parseExpr());
+          while (at(',')) {
+            if (!FNS_WITH_COMMAS.includes(tok.name)) problem(NO_COMMAS);
+            eat();
+            args.push(parseExpr());
+          }
+        }
+        if (at(')')) eat();
+      }
+      if (!args.length) problem(INCOMPLETE);
+      return { t: 'func', name: tok.name, args };
+    }
+    if (tok.type === '(') {
+      const inner = parseExpr();
+      if (at(')')) eat();
+      return { t: 'group', a: inner };
+    }
+    return missing(); // a sign where a number should be
+  }
+
+  const tree = parseExpr();
+  if (pos < tokens.length) problem(at(',') ? NO_COMMAS : INCOMPLETE);
+  return { tree, error };
+}
+
+// the tree as JavaScript, all in brackets so that nothing depends on the order
+// JavaScript would work it out in
+function nodeToJS(node) {
+  const js = nodeToJS;
+  switch (node.t) {
+    case 'num': return `(${Number(node.v)})`;
+    case 'var': return 'x';
+    case 'const': return 'Math.PI';
+    case 'neg': return `(-${js(node.a)})`;
+    case 'add': return `(${js(node.a)} + ${js(node.b)})`;
+    case 'sub': return `(${js(node.a)} - ${js(node.b)})`;
+    case 'mul': return `(${node.items.map(js).join(' * ')})`;
+    case 'div': return `(${js(node.a)} / ${js(node.b)})`;
+    case 'pow': return `(${js(node.a)} ** ${js(node.b)})`;
+    case 'func': return `Math.${node.name}(${node.args.map(js).join(', ')})`;
+    default: return js(node.a); // a bracketed group
+  }
+}
+
+// the typed equation as a function of x, or an Error with a message for the player
+function compileEquation(raw) {
+  const expr = tidyEquation(raw);
   if (expr === '') throw new Error('Type an equation first, like 0.5x + 2.');
 
-  // swap function names for #A#-style tokens so their letters (the x in
-  // "max", say) can't confuse the x and implicit-multiplication rules below
-  ALLOWED_FNS.forEach((fn, i) => {
-    expr = expr.replace(new RegExp(fn, 'gi'), `#${String.fromCharCode(65 + i)}#`);
-  });
-
-  const leftover = expr.replace(/#[A-I]#/g, '').match(/[a-z]*[a-wyz][a-z]*/i);
-  if (leftover) {
-    throw new Error(`"${leftover[0]}" isn't allowed. Use x, numbers and ${FN_LIST_TEXT}.`);
+  // with the function names and pi taken out, x is the only letter left
+  const rest = expr.replace(new RegExp(MATH_WORDS.join('|') + '|π', 'gi'), '');
+  const unknown = rest.match(/[a-z]*[a-wyz][a-z]*/i);
+  if (unknown) {
+    throw new Error(`"${unknown[0]}" isn't allowed. Use x, numbers and ${FN_LIST_TEXT}.`);
   }
   // a constant line (no x anywhere) is a degenerate answer — the cube has to
   // actually slide along a curve, not sit on a flat shelf typed in blind
-  if (!/x/i.test(expr)) {
+  if (!/x/i.test(rest)) {
     throw new Error('Your equation needs an x in it — a constant on its own won’t do.');
   }
-  const bareFn = expr.match(/#([A-I])#(?!\s*\()/);
+  const bareFn = expr.match(new RegExp(`(${ALLOWED_FNS.join('|')})(?!\\s*\\()`, 'i'));
   if (bareFn) {
-    const name = ALLOWED_FNS[bareFn[1].charCodeAt(0) - 65];
+    const name = bareFn[1].toLowerCase();
     throw new Error(`Put brackets after ${name}, like ${name}(x).`);
   }
-  if (!/^[0-9x+\-*/^().,\s#A-I]+$/.test(expr)) {
+  if (!/^[0-9x+\-*/^().,\s]*$/i.test(rest)) {
     throw new Error('Only numbers, x, + - * / ^ and brackets are allowed.');
   }
   let depth = 0;
@@ -234,51 +517,56 @@ function compileEquation(raw) {
   }
   if (depth > 0) throw new Error('A closing bracket ")" is missing.');
 
-  // JS rejects a unary sign right before ** (e.g. -x**2), so turn a leading
-  // or post-operator "-" into "(-1)*" and drop a unary "+"; a sign right after
-  // ^ is left alone because "2**-x" is valid
-  expr = expr
-    .replace(/(^|[+\-*/(,])(\s*)-/g, '$1$2(-1)*')
-    .replace(/(^|[+\-*/(,])(\s*)\+/g, '$1$2');
-
-  expr = expr.replace(/\^/g, '**');
-
-  // implicit multiplication: 2x, 2(, x(, )x, )(, xx, and 2sin( / xsin( / )sin(
-  expr = expr
-    .replace(/(\d)\s*(x)/g, '$1*$2')
-    .replace(/x(?=\s*x)/g, 'x*')
-    .replace(/(\d|x)\s*\(/g, '$1*(')
-    .replace(/\)\s*(x|\d)/g, ')*$1')
-    .replace(/\)\s*\(/g, ')*(')
-    .replace(/(\d|x|\))\s*#/g, '$1*#');
-
-  const body = expr.replace(/#([A-I])#/g, (_, c) => 'Math.' + ALLOWED_FNS[c.charCodeAt(0) - 65]);
-
-  let f;
-  try {
-    // eslint-disable-next-line no-new-func
-    f = new Function('x', `"use strict"; return (${body});`);
-  } catch (e) {
-    throw new Error('That equation looks incomplete. Check for a missing number or bracket.');
-  }
+  const { tree, error } = parseMath(expr);
+  if (error) throw new Error(error);
+  // nodeToJS() only ever writes numbers, x, operators and Math functions, so no
+  // typed text reaches this
+  // eslint-disable-next-line no-new-func
+  const f = new Function('x', `"use strict"; return ${nodeToJS(tree)};`);
 
   // it only needs to exist somewhere on the playfield, so sample a wide range
   // instead of a single point (sqrt(x - 5) is undefined at x = 1, which is fine)
-  let defined = false;
-  for (let x = -40; x <= 40 && !defined; x += 0.25) {
-    let y;
-    try {
-      y = f(x);
-    } catch (e) {
-      throw new Error('That equation looks incomplete. Check for a missing number or bracket.');
-    }
-    if (typeof y === 'number' && Number.isFinite(y)) defined = true;
+  for (let x = -40; x <= 40; x += 0.25) {
+    if (Number.isFinite(f(x))) return f;
   }
-  if (!defined) throw new Error('That equation has no points on the graph. Try another one.');
-  return f;
+  throw new Error('That equation has no points on the graph. Try another one.');
 }
 
 // ---------- Drawing ----------
+// The graph paper, with its axes and numbers, takes the longest to draw and only
+// changes when the view does. Once the view has been still for a frame, a copy is
+// kept and used until it moves again.
+const paper = { copy: document.createElement('canvas'), view: '', lastView: '' };
+
+// If the graphics driver restarts, every canvas comes back blank. Pictures that
+// are drawn once and kept have to be thrown away, so that they're drawn again.
+function forgetPictures() {
+  paper.view = '';
+  recoloured.clear();
+}
+canvas.addEventListener('contextrestored', forgetPictures);
+paper.copy.addEventListener('contextrestored', forgetPictures);
+
+function drawPaper() {
+  const view = [camX, camY, PX, canvas.width, canvas.height, ...Object.values(panelBox)].join();
+  if (view === paper.view) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); // pixel for pixel, replacing what's there
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(paper.copy, 0, 0);
+    ctx.restore();
+    return;
+  }
+  drawGrid();
+  if (view === paper.lastView) {
+    paper.copy.width = canvas.width;
+    paper.copy.height = canvas.height;
+    paper.copy.getContext('2d').drawImage(canvas, 0, 0);
+    paper.view = view;
+  }
+  paper.lastView = view;
+}
+
 function drawGrid() {
   ctx.clearRect(0, 0, viewW, viewH);
   ctx.fillStyle = COLORS.paper;
@@ -368,14 +656,14 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
 
   // the floating panel covers part of the canvas; a number that would land
   // under it is moved to the other side of its axis so it stays readable
-  const panelRect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
   const hidden = (cx, cy, w, h) =>
-    cx + w / 2 > panelRect.left - canvasRect.left &&
-    cx - w / 2 < panelRect.right - canvasRect.left &&
-    cy + h / 2 > panelRect.top - canvasRect.top &&
-    cy - h / 2 < panelRect.bottom - canvasRect.top;
+    cx + w / 2 > panelBox.left && cx - w / 2 < panelBox.right &&
+    cy + h / 2 > panelBox.top && cy - h / 2 < panelBox.bottom;
   const clampY = (y) => Math.min(Math.max(y, EDGE), viewH - EDGE);
+
+  // on a small screen the numbers would run into each other, so only the even
+  // ones are written; every mark on the axis is still there to count
+  const crowded = (i, minPX) => PX < minPX && i % 2 !== 0;
 
   // x-axis numbers: positives above the axis (quadrant I), negatives below it
   // (quadrant III), so the two signs always sit on opposite sides
@@ -394,7 +682,7 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
       ctx.lineTo(Math.round(px), origin.py + TICK);
       ctx.stroke();
     }
-    chip(String(i), px, xLabelY);
+    if (!crowded(i, Math.abs(i) > 9 ? 20 : 14)) chip(String(i), px, xLabelY);
   }
 
   // y-axis numbers: positives left of the axis (quadrant II), negatives right
@@ -417,7 +705,7 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
       ctx.lineTo(origin.px + TICK, Math.round(py));
       ctx.stroke();
     }
-    chip(String(i), yLabelX, py);
+    if (!crowded(i, 14)) chip(String(i), yLabelX, py);
   }
 
   ctx.textAlign = 'left';
@@ -425,120 +713,15 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
 }
 
 // ---------- Maths typesetting ----------
-// Turns what the player typed ("0.2x^2 - 4") into a small expression tree
-// (parseMath), then lays that tree out as real 2D maths rather than a flat
-// line of text: a fraction gets a numerator stacked over a denominator with
-// a bar between them, a square root gets an actual radical sign with an
-// overline reaching across its argument, and x^2 is a raised exponent — so
-// the player never sees a literal "/" or "^". Used for the live preview
-// under the input (as HTML, via typesetHTML) and the label drawn beside the
-// curve (on canvas, via drawMath).
-const TYPESET_FN_NAMES = ['sqrt', 'sin', 'cos', 'tan', 'abs', 'log', 'pow', 'min', 'max', 'pi'];
-
-function tokenizeMath(s) {
-  const tokens = [];
-  let i = 0;
-  while (i < s.length) {
-    const ch = s[i];
-    if (/\s/.test(ch)) { i++; continue; }
-    if (/[0-9.]/.test(ch)) {
-      const m = s.slice(i).match(/^(\d+\.?\d*|\.\d+|\.)/);
-      tokens.push({ type: 'num', v: m[0] });
-      i += m[0].length;
-      continue;
-    }
-    if (/[a-zπ]/i.test(ch)) {
-      const word = s.slice(i).match(/^[a-zπ]+/i)[0].toLowerCase();
-      const fn = TYPESET_FN_NAMES.find((f) => word.startsWith(f));
-      if (fn === 'pi') { tokens.push({ type: 'const', v: 'π' }); i += fn.length; continue; }
-      if (fn) { tokens.push({ type: 'func', name: fn }); i += fn.length; continue; }
-      if (ch === 'π') { tokens.push({ type: 'const', v: 'π' }); i++; continue; }
-      if (/x/i.test(ch)) { tokens.push({ type: 'var' }); i++; continue; }
-      i++; // not part of the whitelist the equation parser accepts
-      continue;
-    }
-    if ('+-*/^(),'.includes(ch)) { tokens.push({ type: ch }); i++; continue; }
-    i++;
-  }
-  return tokens;
-}
-
-// a small recursive-descent parser over the same grammar compileEquation()
-// accepts (+ - lowest, implicit/explicit * and / next, unary minus, ^
-// highest, right-associative) — built only to drive display, never evaluated
-function parseMath(raw) {
-  const s = raw.trim().replace(/^y\s*=\s*/i, '').replace(/\*\*/g, '^').replace(/²/g, '^2').replace(/³/g, '^3');
-  const tokens = tokenizeMath(s);
-  let pos = 0;
-  const at = (type) => tokens[pos] && tokens[pos].type === type;
-  const eat = () => tokens[pos++];
-  const startsFactor = (t) => t && (t.type === 'num' || t.type === 'var' || t.type === 'const' || t.type === 'func' || t.type === '(');
-
-  function parseExpr() {
-    let node = parseTerm();
-    while (at('+') || at('-')) {
-      const op = eat().type;
-      node = { t: op === '+' ? 'add' : 'sub', a: node, b: parseTerm() };
-    }
-    return node;
-  }
-  function parseTerm() {
-    let node = parseUnary();
-    for (;;) {
-      if (at('*')) { eat(); node = mulWith(node, parseUnary()); continue; }
-      if (at('/')) { eat(); node = { t: 'div', a: node, b: parseUnary() }; continue; }
-      if (startsFactor(tokens[pos])) { node = mulWith(node, parseUnary()); continue; }
-      break;
-    }
-    return node;
-  }
-  function mulWith(a, b) {
-    if (a.t === 'mul') { a.items.push(b); return a; }
-    return { t: 'mul', items: [a, b] };
-  }
-  function parseUnary() {
-    if (at('-')) { eat(); return { t: 'neg', a: parseUnary() }; }
-    if (at('+')) { eat(); return parseUnary(); }
-    return parsePow();
-  }
-  function parsePow() {
-    let node = parseAtom();
-    if (at('^')) { eat(); node = { t: 'pow', a: node, b: parseUnary() }; }
-    return node;
-  }
-  function parseAtom() {
-    const tok = tokens[pos];
-    if (!tok) return { t: 'num', v: '' };
-    if (tok.type === 'num') { eat(); return { t: 'num', v: tok.v }; }
-    if (tok.type === 'var') { eat(); return { t: 'var' }; }
-    if (tok.type === 'const') { eat(); return { t: 'const', v: tok.v }; }
-    if (tok.type === 'func') {
-      eat();
-      const args = [];
-      if (at('(')) {
-        eat();
-        if (!at(')')) {
-          args.push(parseExpr());
-          while (at(',')) { eat(); args.push(parseExpr()); }
-        }
-        if (at(')')) eat();
-      }
-      return { t: 'func', name: tok.name, args };
-    }
-    if (tok.type === '(') {
-      eat();
-      const inner = parseExpr();
-      if (at(')')) eat();
-      return { t: 'group', a: inner };
-    }
-    eat();
-    return { t: 'num', v: '' };
-  }
-  return parseExpr();
-}
-
+// Lays out parseMath()'s tree as real 2D maths rather than a flat line of text:
+// a fraction gets a numerator stacked over a denominator with a bar between
+// them, a square root gets an actual radical sign with an overline reaching
+// across its argument, and x^2 is a raised exponent — so the player never sees
+// a literal "/" or "^". Used for the live preview under the input (as HTML, via
+// typesetHTML) and the label drawn beside the curve (on canvas, via layoutMath).
 const unwrapGroup = (n) => (n && n.t === 'group' ? n.a : n);
-const FUNC_LABELS = { sin: 'sin', cos: 'cos', tan: 'tan', abs: 'abs', log: 'log', pow: 'pow', min: 'min', max: 'max' };
+// a number needs a dot between it and whatever it multiplies: 0.5·2^x, not 0.52^x
+const startsWithDigit = (n) => n.t === 'num' || (n.t === 'pow' && startsWithDigit(n.a));
 
 // ---- HTML rendering (the live preview under the input) ----
 function escHTML(t) { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
@@ -548,26 +731,20 @@ function nodeToHTML(node, needsGroup) {
     case 'num': return escHTML(node.v);
     case 'var': return '<i>x</i>';
     case 'const': return node.v;
-    case 'neg': return '−' + nodeToHTML(node.a, true);
+    case 'neg': {
+      const res = '−' + nodeToHTML(node.a, true);
+      return needsGroup ? `(${res})` : res;
+    }
     case 'add': {
-      const res = `${nodeToHTML(node.a, false)} + ${nodeToHTML(node.b, false)}`;
+      const res = `${nodeToHTML(node.a, false)} + ${nodeToHTML(node.b, true)}`;
       return needsGroup ? `(${res})` : res;
     }
     case 'sub': {
       const res = `${nodeToHTML(node.a, false)} − ${nodeToHTML(node.b, true)}`;
       return needsGroup ? `(${res})` : res;
     }
-    case 'mul': {
-      let out = '';
-      let prevWasNum = false;
-      for (const it of node.items) {
-        const isNum = it.t === 'num';
-        if (prevWasNum && isNum) out += '·';
-        out += nodeToHTML(it, true);
-        prevWasNum = isNum;
-      }
-      return out;
-    }
+    case 'mul':
+      return node.items.map((it, i) => (i > 0 && startsWithDigit(it) ? '·' : '') + nodeToHTML(it, i > 0)).join('');
     case 'div': {
       const num = nodeToHTML(unwrapGroup(node.a), false);
       const den = nodeToHTML(unwrapGroup(node.b), false);
@@ -584,7 +761,7 @@ function nodeToHTML(node, needsGroup) {
         return `<span class="radical"><span class="radical-sign">√</span><span class="radical-body">${arg}</span></span>`;
       }
       const args = node.args.map((a) => nodeToHTML(a, false)).join(', ');
-      return `${FUNC_LABELS[node.name] ?? node.name}(${args})`;
+      return `${node.name}(${args})`;
     }
     case 'group': return `(${nodeToHTML(node.a, false)})`;
     default: return '';
@@ -593,34 +770,44 @@ function nodeToHTML(node, needsGroup) {
 
 function typesetHTML(raw) {
   if (!raw.trim()) return '';
-  return nodeToHTML(parseMath(raw), false);
+  return nodeToHTML(parseMath(raw).tree, false);
 }
 
 // ---- Canvas rendering (the label drawn beside the curve) ----
 const MATH_FONT = '"STIX Two Text", "Times New Roman", serif';
-let haloColor = null; // read by leaf boxes while drawing; set/cleared per drawMath() call
+// a label is drawn twice: first its outline in the colour of the paper, so grid
+// lines don't cut through it, then the label itself
+let outlining = false;
 
 function textBox(text, { italic = false, size }) {
-  ctx.font = `${italic ? 'italic ' : ''}400 ${size}px ${MATH_FONT}`;
+  const font = `${italic ? 'italic ' : ''}400 ${size}px ${MATH_FONT}`;
+  ctx.font = font;
   const width = ctx.measureText(text).width + (italic ? size * 0.04 : 0);
   return {
     width,
     ascent: size * 0.72,
     descent: size * 0.22,
     draw(x, baseY) {
-      ctx.font = `${italic ? 'italic ' : ''}400 ${size}px ${MATH_FONT}`;
+      ctx.font = font;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-      if (haloColor) {
-        ctx.lineJoin = 'round';
+      if (outlining) {
         ctx.lineWidth = 5;
-        ctx.strokeStyle = haloColor;
         ctx.strokeText(text, x, baseY);
+      } else {
+        ctx.fillText(text, x, baseY);
       }
-      ctx.fillStyle = COLORS.ink;
-      ctx.fillText(text, x, baseY);
     }
   };
+}
+
+// the bar of a fraction or the top of a root
+function drawBar(x1, x2, y, thickness) {
+  ctx.lineWidth = thickness + (outlining ? 5 : 0);
+  ctx.beginPath();
+  ctx.moveTo(x1, y);
+  ctx.lineTo(x2, y);
+  ctx.stroke();
 }
 
 function rowBox(children) {
@@ -656,26 +843,28 @@ function supBox(baseBox, expBox, size) {
 }
 
 // a real radical: the √ glyph plus a hand-drawn overline that reaches across
-// however wide the argument turns out to be, instead of a fixed-width symbol
+// however wide the argument turns out to be, instead of a fixed-width symbol.
+// The glyph is measured, so that it runs from the overline to the bottom of the
+// argument whichever font is used and however tall a fraction inside it is.
 function sqrtBox(argBox, size) {
-  const sign = textBox('√', { size: size * 1.05 });
   const innerGap = size * 0.1;
   const barLift = size * 0.14;
   const barThickness = Math.max(1.3, size * 0.07);
+  ctx.font = `400 100px ${MATH_FONT}`;
+  const glyph = ctx.measureText('√');
+  const glyphAscent = glyph.actualBoundingBoxAscent / 100;
+  const glyphHeight = glyphAscent + glyph.actualBoundingBoxDescent / 100;
+  const top = argBox.ascent + barLift + barThickness / 2; // above the baseline
+  const signSize = (top + argBox.descent * 0.8) / glyphHeight;
+  const sign = textBox('√', { size: signSize });
   const width = sign.width + innerGap + argBox.width + size * 0.08;
   return {
     width,
     ascent: argBox.ascent + barLift + barThickness,
     descent: argBox.descent,
     draw(x, baseY) {
-      sign.draw(x, baseY + size * 0.03);
-      const lineY = baseY - argBox.ascent - barLift;
-      ctx.strokeStyle = COLORS.ink;
-      ctx.lineWidth = barThickness;
-      ctx.beginPath();
-      ctx.moveTo(x + sign.width - size * 0.03, lineY);
-      ctx.lineTo(x + width, lineY);
-      ctx.stroke();
+      sign.draw(x, baseY - top + glyphAscent * signSize);
+      drawBar(x + sign.width - size * 0.03, x + width, baseY - argBox.ascent - barLift, barThickness);
       argBox.draw(x + sign.width + innerGap, baseY);
     }
   };
@@ -685,23 +874,19 @@ function sqrtBox(argBox, size) {
 function fracBox(numBox, denBox, size) {
   const gap = size * 0.1;
   const barThickness = Math.max(1.3, size * 0.07);
+  const barHeight = size * 0.25; // above the baseline: level with the middle of = and +
+  const up = barThickness / 2 + gap + numBox.descent; // from the bar to each baseline
+  const down = barThickness / 2 + gap + denBox.ascent;
   const width = Math.max(numBox.width, denBox.width) + size * 0.16;
-  const descent = denBox.ascent + denBox.descent + gap + barThickness / 2;
-  const ascent = numBox.ascent + numBox.descent + gap + barThickness / 2;
   return {
     width,
-    ascent,
-    descent,
+    ascent: barHeight + up + numBox.ascent,
+    descent: down + denBox.descent - barHeight,
     draw(x, baseY) {
-      const barY = baseY - descent + barThickness / 2;
-      ctx.strokeStyle = COLORS.ink;
-      ctx.lineWidth = barThickness;
-      ctx.beginPath();
-      ctx.moveTo(x, barY);
-      ctx.lineTo(x + width, barY);
-      ctx.stroke();
-      numBox.draw(x + (width - numBox.width) / 2, barY - barThickness / 2 - gap - numBox.descent);
-      denBox.draw(x + (width - denBox.width) / 2, barY + barThickness / 2 + gap + denBox.ascent);
+      const barY = baseY - barHeight;
+      drawBar(x, x + width, barY, barThickness);
+      numBox.draw(x + (width - numBox.width) / 2, barY - up);
+      denBox.draw(x + (width - denBox.width) / 2, barY + down);
     }
   };
 }
@@ -711,33 +896,30 @@ function buildBox(node, size, needsGroup) {
     case 'num': return textBox(node.v, { size });
     case 'var': return textBox('x', { italic: true, size });
     case 'const': return textBox(node.v, { size });
-    case 'neg': return rowBox([textBox('−', { size }), buildBox(node.a, size, true)]);
+    case 'neg': {
+      const row = rowBox([textBox('−', { size }), buildBox(node.a, size, true)]);
+      return needsGroup ? wrapParens(row, size) : row;
+    }
     case 'add': {
-      const row = rowBox([buildBox(node.a, size, false), textBox(' + ', { size }), buildBox(node.b, size, false)]);
+      const row = rowBox([buildBox(node.a, size, false), textBox(' + ', { size }), buildBox(node.b, size, true)]);
       return needsGroup ? wrapParens(row, size) : row;
     }
     case 'sub': {
       const row = rowBox([buildBox(node.a, size, false), textBox(' − ', { size }), buildBox(node.b, size, true)]);
       return needsGroup ? wrapParens(row, size) : row;
     }
-    case 'mul': {
-      const parts = [];
-      let prevWasNum = false;
-      for (const it of node.items) {
-        const isNum = it.t === 'num';
-        if (prevWasNum && isNum) parts.push(textBox('·', { size }));
-        parts.push(buildBox(it, size, true));
-        prevWasNum = isNum;
-      }
-      return rowBox(parts);
-    }
+    case 'mul':
+      return rowBox(node.items.flatMap((it, i) => [
+        ...(i > 0 && startsWithDigit(it) ? [textBox('·', { size })] : []),
+        buildBox(it, size, i > 0)
+      ]));
     case 'div':
       return fracBox(buildBox(unwrapGroup(node.a), size * 0.88, false), buildBox(unwrapGroup(node.b), size * 0.88, false), size);
     case 'pow':
-      return supBox(buildBox(node.a, size, true), buildBox(unwrapGroup(node.b), size * 0.68, true), size);
+      return supBox(buildBox(node.a, size, true), buildBox(unwrapGroup(node.b), size * 0.68, false), size);
     case 'func': {
       if (node.name === 'sqrt') return sqrtBox(buildBox(node.args[0] ?? { t: 'num', v: '' }, size, false), size);
-      const parts = [textBox(`${FUNC_LABELS[node.name] ?? node.name}(`, { size })];
+      const parts = [textBox(`${node.name}(`, { size })];
       node.args.forEach((a, idx) => {
         if (idx > 0) parts.push(textBox(', ', { size }));
         parts.push(buildBox(a, size, false));
@@ -745,58 +927,122 @@ function buildBox(node, size, needsGroup) {
       parts.push(textBox(')', { size }));
       return rowBox(parts);
     }
-    case 'group': return rowBox([textBox('(', { size }), buildBox(node.a, size, false), textBox(')', { size })]);
+    case 'group': return wrapParens(buildBox(node.a, size, false), size);
     default: return textBox('', { size });
   }
 }
 
-// draws "y = <equation>" in a maths serif and returns its width; with a halo
-// colour it first strokes a paper-coloured outline so grid lines don't cut it
-function drawMath(raw, x, y, size, { measureOnly = false, halo = null } = {}) {
-  const label = rowBox([textBox('y', { italic: true, size }), textBox(' = ', { size }), buildBox(parseMath(raw), size, false)]);
-  if (!measureOnly) {
-    haloColor = halo;
-    label.draw(x, y);
-    haloColor = null;
-  }
-  return label.width;
+// lays out "y = <equation>" in a maths serif, ready to draw
+function layoutMath(raw, size) {
+  return rowBox([textBox('y', { italic: true, size }), textBox(' = ', { size }), buildBox(parseMath(raw).tree, size, false)]);
 }
 
 let equationText = '';
+let curveLabel = null; // equationText laid out, and its place beside the curve
+// a web font has arrived: draw again what was drawn in its stand-in
+document.fonts.addEventListener('loadingdone', () => {
+  curveLabel = null;
+  paper.view = '';
+});
 
-// writes the equation beside the curve, textbook style, at a spot towards
-// the right that's on screen and clear of the panel
+// Writes the equation beside the curve, textbook style. It keeps its place on the
+// graph while the view follows the cube, unless that takes it out of sight.
 function drawCurveLabel() {
   if (!equationText || !equationFn) return;
-  const size = 20;
-  const width = drawMath(equationText, 0, 0, size, { measureOnly: true });
-  const panelRect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
-  const underPanel = (x, y) =>
-    x + width > panelRect.left - canvasRect.left && x < panelRect.right - canvasRect.left + 10 &&
-    y + 8 > panelRect.top - canvasRect.top && y - size < panelRect.bottom - canvasRect.top + 10;
-  for (let frac = 0.84; frac >= 0.3; frac -= 0.04) {
-    const x = toWorld(viewW * frac, 0).x;
-    const y = curveAt(x);
-    if (!Number.isFinite(y)) continue;
-    const p = toPx(x, y);
-    if (p.py < 50 || p.py > viewH - 30) continue;
-    const lx = Math.min(p.px + 12, viewW - width - 14);
-    const ly = p.py - 16;
-    if (underPanel(lx, ly)) continue;
-    // tilted to match the curve's own tangent at this point, not just sat
-    // flat above it — a function graph's slope is never past vertical, so
-    // this never needs an upside-down correction
-    const slope = numericSlope(equationFn, x);
-    const angle = Number.isFinite(slope) ? -Math.atan(slope) : 0;
-    ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(angle);
-    drawMath(equationText, 0, 0, size, { halo: COLORS.paper });
-    ctx.restore();
-    ctx.textBaseline = 'alphabetic';
-    return;
+  if (!curveLabel || curveLabel.text !== equationText) {
+    curveLabel = layoutMath(equationText, 20);
+    curveLabel.text = equationText;
+    curveLabel.place = findLabelPlace();
+  } else if (curveLabel.place && !isInSight(curveLabel.place)) {
+    curveLabel.place = findLabelPlace();
   }
+  const { place } = curveLabel;
+  if (!place) return;
+  const { px, py } = toPx(place.x, place.y);
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(place.tilt);
+  ctx.scale(place.size, place.size);
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = COLORS.paper;
+  outlining = true;
+  curveLabel.draw(-curveLabel.width / 2, place.baseline);
+  ctx.strokeStyle = COLORS.ink;
+  ctx.fillStyle = COLORS.ink;
+  outlining = false;
+  curveLabel.draw(-curveLabel.width / 2, place.baseline);
+  ctx.restore();
+}
+
+// Tries the portal's side of the screen first, as that's where the view is going.
+// The label can be smaller to fit beside the curve. If there's no room at all, it
+// goes across the curve.
+function findLabelPlace() {
+  const side = portal.x < ball.x ? -1 : 1;
+  for (const beside of [true, false]) {
+    for (const size of [1, 0.8, 0.6]) {
+      for (let across = 0.4; across > -0.41; across -= 0.02) {
+        const { x } = toWorld(viewW * (0.5 + side * across), 0);
+        const place = labelPlace(x, size, false, beside) || labelPlace(x, size, true, beside);
+        if (place) return place;
+      }
+    }
+  }
+  return null;
+}
+
+function isInSight({ x, y, box }) {
+  const { px, py } = toPx(x, y);
+  const [left, right, top, bottom] = [px + box.left, px + box.right, py + box.top, py + box.bottom];
+  const onScreen = right > 0 && left < viewW && bottom > 0 && top < viewH;
+  return onScreen && !(left > panelBox.left && right < panelBox.right && top > panelBox.top && bottom < panelBox.bottom);
+}
+
+// Works out where the label goes if its middle is at x, above or `below` the curve
+// and tilted to match it. Returns null if any of it would be off the screen, behind
+// the panel or over a circle, the portal or the cube. If it has to be `beside` the
+// curve, it can't be over that or in the cube's way, either.
+function labelPlace(x, size, below, beside) {
+  const y = curveAt(x);
+  const { px, py } = toPx(x, y);
+  const tilt = -Math.atan(numericSlope(equationFn, x));
+  if (!(py > 0 && py < viewH) || !Number.isFinite(tilt)) return null;
+  const cos = Math.cos(tilt);
+  const sin = Math.sin(tilt);
+  // where a point is from (px, py): how far along the tilted label, and how far down
+  const tilted = (p) => ({ along: (p.px - px) * cos + (p.py - py) * sin, down: (p.py - py) * cos - (p.px - px) * sin });
+  const half = (curveLabel.width * size) / 2;
+  const height = (curveLabel.ascent + curveLabel.descent) * size;
+  let gap = 10;
+  if (beside) {
+    // further away if the curve bends towards it
+    for (const end of [-half, half]) {
+      const endX = x + (end * cos) / PX;
+      const bend = tilted(toPx(endX, curveAt(endX))).down;
+      gap = Math.max(gap, 10 + (below ? bend : -bend));
+    }
+    if (!(gap < 40)) return null;
+  }
+  const top = below ? gap : -gap - height;
+  const corners = [[-half, top], [half, top], [-half, top + height], [half, top + height]];
+  const xs = corners.map(([along, down]) => along * cos - down * sin);
+  const ys = corners.map(([along, down]) => along * sin + down * cos);
+  const box = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  const [left, right] = [px + box.left, px + box.right];
+  // the Back button is in the top 50px
+  if (left < 8 || right > viewW - 8 || py + box.top < 50 || py + box.bottom > viewH - 8) return null;
+  if (right > panelBox.left - 10 && left < panelBox.right + 10 &&
+    py + box.bottom > panelBox.top && py + box.top < panelBox.bottom + 10) return null;
+  if (beside && !below) {
+    const [from, to] = [toPx(ball.x, 0).px, toPx(portal.x, 0).px].sort((a, b) => a - b);
+    if (right > from && left < to) return null; // the cube is going to slide along here
+  }
+  for (const spot of levelSpots()) {
+    const { along, down } = tilted(toPx(spot.x, spot.y));
+    const away = Math.hypot(Math.max(Math.abs(along) - half, 0), Math.max(top - down, down - top - height, 0));
+    if (away < spot.r * PX) return null;
+  }
+  return { x, y, size, tilt, box, baseline: top / size + curveLabel.ascent };
 }
 
 // ---------- Curve ----------
@@ -806,33 +1052,46 @@ function drawCurve() {
   ctx.lineWidth = 4;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  let started = false;
-  for (let px = 0; px <= viewW; px += 2) {
-    const x = toWorld(px, 0).x;
-    let y;
-    try {
-      y = equationFn(x);
-    } catch (e) {
-      continue;
-    }
-    if (typeof y !== 'number' || Number.isNaN(y) || !Number.isFinite(y)) {
-      started = false;
-      continue;
-    }
-    const { px: cx, py: cy } = toPx(x, y);
-    if (cy < -50 || cy > viewH + 50) {
-      started = false;
-      continue;
-    }
-    if (!started) {
-      ctx.moveTo(cx, cy);
-      started = true;
-    } else {
-      ctx.lineTo(cx, cy);
-    }
-  }
+  // following every turn of sin(999x) would hold up the game, so a line like
+  // that is drawn from the evenly spaced points alone
+  if (!traceCurve(3000)) traceCurve(0);
   ctx.stroke();
+}
+
+// Lays the path of the curve through points 2px apart. Where two neighbours are
+// far apart, join() looks in between them: a steep line or an arm of tan(x) is
+// followed all the way to the edge of the screen, and the two sides of a break
+// are left apart. Returns false if that takes more than `inBetween` extra points.
+function traceCurve(inBetween) {
+  const past = 50; // it's drawn this far past the edge of the screen
+  let spare = inBetween;
+  let pen = null;
+  const point = (px) => {
+    const { py } = toPx(0, curveAt(toWorld(px, 0).x));
+    return { px, py, ok: py >= -past && py <= viewH + past };
+  };
+  const join = (a, b, depth) => {
+    if (!a.ok && !b.ok) return;
+    if (a.ok && b.ok && (Math.abs(a.py - b.py) < 24 || !spare)) {
+      if (pen !== a) ctx.moveTo(a.px, a.py);
+      ctx.lineTo(b.px, b.py);
+      pen = b;
+    } else if (depth && spare) {
+      spare--;
+      const mid = point((a.px + b.px) / 2);
+      join(a, mid, depth - 1);
+      join(mid, b, depth - 1);
+    }
+  };
+  ctx.beginPath();
+  let last = point(0);
+  for (let px = 2; px <= viewW; px += 2) {
+    const next = point(px);
+    join(last, next, 10);
+    if (inBetween && !spare) return false;
+    last = next;
+  }
+  return true;
 }
 
 // ---------- Portal & cube sizing ----------
@@ -848,20 +1107,61 @@ function circle(x, y, r) {
   ctx.arc(x, y, r, 0, Math.PI * 2);
 }
 
-// Hand-drawn portal and cube art. Loads async; everything that draws it
-// checks .complete first and simply skips a frame or two at startup.
+// Hand-drawn portal and cube art. Loads async, so either may not be there yet.
 const portalImg = new Image();
 portalImg.src = 'assets/portal.png';
 const cubeImg = new Image();
 cubeImg.src = 'assets/cube.png';
+
+// Draws a picture centred on (0, 0) in the colours of a skin. Safari can't filter
+// a canvas, so each recoloured copy is worked out here once and kept. Returns
+// false if there's no picture: it's still loading, or it failed to load.
+const recoloured = new Map();
+function drawArt(img, hue, size) {
+  if (!img.complete || !img.naturalWidth) return false;
+  const key = `${img.src} ${hue}`;
+  if (!recoloured.has(key)) recoloured.set(key, hue ? recolour(img, hue) : img);
+  const art = recoloured.get(key);
+  if (!art) ctx.filter = `hue-rotate(${hue}deg)`; // its pixels can't be read
+  ctx.drawImage(art || img, -size / 2, -size / 2, size, size);
+  if (!art) ctx.filter = 'none';
+  return true;
+}
+
+// a copy of the picture with CSS hue-rotate(hue) applied to every pixel, or null
+// if the browser won't let them be read (when the page is opened as a local file)
+function recolour(img, hue) {
+  const copy = document.createElement('canvas');
+  copy.width = img.naturalWidth;
+  copy.height = img.naturalHeight;
+  copy.addEventListener('contextrestored', forgetPictures);
+  const g = copy.getContext('2d');
+  g.drawImage(img, 0, 0);
+  let pixels;
+  try {
+    pixels = g.getImageData(0, 0, copy.width, copy.height);
+  } catch (e) {
+    return null;
+  }
+  const c = Math.cos((hue * Math.PI) / 180);
+  const s = Math.sin((hue * Math.PI) / 180);
+  const d = pixels.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const [red, green, blue] = [d[i], d[i + 1], d[i + 2]];
+    d[i] = (0.213 + 0.787 * c - 0.213 * s) * red + (0.715 - 0.715 * c - 0.715 * s) * green + (0.072 - 0.072 * c + 0.928 * s) * blue;
+    d[i + 1] = (0.213 - 0.213 * c + 0.143 * s) * red + (0.715 + 0.285 * c + 0.14 * s) * green + (0.072 - 0.072 * c - 0.283 * s) * blue;
+    d[i + 2] = (0.213 - 0.213 * c - 0.787 * s) * red + (0.715 - 0.715 * c + 0.715 * s) * green + (0.072 + 0.928 * c + 0.072 * s) * blue;
+  }
+  g.putImageData(pixels, 0, 0);
+  return copy;
+}
 
 // ---------- pixelfx (win burst) ----------
 // implosion, a one-shot burst at the portal the instant the cube wins,
 // loaded lazily via dynamic import() so game.js can stay a classic script
 let PFX = null;
 
-// a self-contained offscreen frame+canvas+ImageData for one effect, so the
-// three run independently without fighting over a shared buffer
+// a self-contained offscreen frame+canvas+ImageData for one effect
 function makePixelfxLayer(mod) {
   const [w, h] = mod.meta.size;
   const canvas = document.createElement('canvas');
@@ -922,7 +1222,7 @@ function drawBurst(dt) {
 }
 
 function drawPortal() {
-  if (!portal || !portalImg.complete) return;
+  if (!portal) return;
   const { px, py } = toPx(portal.x, portal.y);
   const t = Date.now() / 1000;
   const pull = absorb ? Math.min((Date.now() - absorb.startTime) / absorb.duration, 1) : 0;
@@ -934,32 +1234,32 @@ function drawPortal() {
   ctx.save();
   ctx.translate(px, py);
   if (faceLeft) ctx.scale(-1, 1);
-  ctx.filter = `hue-rotate(${portalHue()}deg)`;
-  ctx.drawImage(
-    portalImg,
-    -size / 2,
-    -size / 2,
-    size,
-    size
-  );
-  ctx.filter = 'none';
+  if (!drawArt(portalImg, portalHue(), size)) {
+    // no picture (yet): a plain ring, so there's always a portal to aim for
+    circle(0, 0, size * 0.4);
+    ctx.fillStyle = COLORS.icy;
+    ctx.fill();
+    ctx.lineWidth = size * 0.16;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
 // ---------- Cube ----------
 // the cube's physics position is the midpoint of its bottom face on the
 // curve; its center sits half a side up along the curve's normal
+// the middle of a cube standing at (x, y) on a line with this slope
+function cubeMiddle(x, y, slope, half) {
+  const norm = Math.sqrt(1 + slope * slope);
+  return { x: x - (slope / norm) * half, y: y + half / norm };
+}
+
 function getCubePose() {
   if (onCurve && equationFn) {
     const raw = numericSlope(equationFn, ball.x);
     const slope = Number.isFinite(raw) ? raw : Math.tan(ballAngle);
-    const norm = Math.sqrt(1 + slope * slope);
-    const half = getCubeHalfWorld();
-    return {
-      x: ball.x + (-slope / norm) * half,
-      y: ball.y + (1 / norm) * half,
-      angle: Math.atan(slope)
-    };
+    return { ...cubeMiddle(ball.x, ball.y, slope, getCubeHalfWorld()), angle: Math.atan(slope) };
   }
   return { x: ball.x, y: ball.y + getCubeHalfWorld(), angle: ballAngle };
 }
@@ -1016,18 +1316,14 @@ function drawCube() {
   roundRectPath(-s / 2 + 3, -s / 2 + 4, s, s, r);
   ctx.fill();
 
-  if (cubeImg.complete) {
-    ctx.filter = `hue-rotate(${cubeHue()}deg)`;
-    ctx.drawImage(cubeImg, -s / 2, -s / 2, s, s);
-    ctx.filter = 'none';
+  if (drawArt(cubeImg, cubeHue(), s)) {
     // a consistent ink border around the image itself, on top of whatever
     // border the art may or may not already have baked in
     ctx.lineWidth = Math.max(2, s * 0.06);
     ctx.strokeStyle = COLORS.ink;
     ctx.strokeRect(-s / 2, -s / 2, s, s);
   } else {
-    // art not loaded yet (first frame or two) — a plain fallback so the
-    // cube is never invisible
+    // no picture (yet): a plain one, so the cube is never invisible
     ctx.fillStyle = '#ffafcc';
     roundRectPath(-s / 2, -s / 2, s, s, r);
     ctx.fill();
@@ -1218,9 +1514,18 @@ const sound = (() => {
       convolver.connect(wet);
       wet.connect(limiter);
     }
-    if (ac.state === 'suspended') ac.resume();
+    if (ac.state !== 'running') playOrPause();
     return ac;
   }
+
+  // When it's muted, or the game's tab is out of sight, the sound is paused where
+  // it is: it stops at once, and carries on from the same note afterwards.
+  function playOrPause() {
+    if (!ac) return;
+    const done = enabled && !document.hidden ? ac.resume() : ac.suspend();
+    done.catch(() => {}); // not allowed yet: the next click or key press tries again
+  }
+  document.addEventListener('visibilitychange', playOrPause);
 
   function tone({ freq, to = freq, dur = 0.15, type = 'sine', gain = 0.2, delay = 0, attack = 0.005, filterFreq = null }) {
     if (!enabled) return;
@@ -1318,16 +1623,16 @@ const sound = (() => {
       } catch (e) {
         // storage blocked: the choice just won't be remembered
       }
+      playOrPause();
       if (enabled) this.click();
       return enabled;
     },
-    unlock() {
-      if (enabled) audio();
+    // for the background music, so it shares this AudioContext and mute: a note,
+    // and the audio clock, which stands still while the sound is paused
+    tone,
+    now() {
+      return enabled && audio() ? ac.currentTime : null;
     },
-    // exposed so the background-music module can share this same
-    // AudioContext/master gain, instead of opening a second one
-    _tone: tone,
-    _audio: audio,
     type() {
       tone({ freq: 1900 + Math.random() * 400, dur: 0.028, gain: 0.03, type: 'triangle', filterFreq: 5200 });
       noise({ dur: 0.014, gain: 0.03, highpass: 4500 });
@@ -1381,45 +1686,50 @@ const music = (() => {
     [43, 50, 57]  // G(add6)-ish, keeps it from feeling too resolved
   ];
   const BAR = 4.4;
-  let playing = false;
   let timer = null;
   let step = 0;
+  let nextBar = 0; // when the next bar starts, on the audio clock
 
-  function playBar() {
-    if (!sound.enabled) {
-      playing = false;
-      return;
-    }
+  // `wait` is how long from now it starts
+  function playBar(wait) {
     const chord = CHORDS[step % CHORDS.length];
     for (const midi of chord) {
-      sound._tone({ freq: midiHz(midi), dur: BAR * 0.92, gain: 0.02, type: 'sine', attack: 0.9, filterFreq: 2600 });
+      sound.tone({ freq: midiHz(midi), dur: BAR * 0.92, gain: 0.02, delay: wait, type: 'sine', attack: 0.9, filterFreq: 2600 });
     }
-    sound._tone({ freq: midiHz(chord[0] - 12), dur: 1.1, gain: 0.05, type: 'sine', attack: 0.02, filterFreq: 500 });
+    sound.tone({ freq: midiHz(chord[0] - 12), dur: 1.1, gain: 0.05, delay: wait, type: 'sine', attack: 0.02, filterFreq: 500 });
     const arp = [chord[1], chord[2], chord[0] + 12];
     arp.forEach((midi, i) => {
-      sound._tone({
+      sound.tone({
         freq: midiHz(midi),
         dur: 1.0,
         gain: 0.018 + Math.random() * 0.006,
         type: 'triangle',
         attack: 0.09,
-        delay: (i + 1) * (BAR / 4) + (Math.random() * 0.03 - 0.015),
+        delay: wait + (i + 1) * (BAR / 4) + (Math.random() * 0.03 - 0.015),
         filterFreq: 3000
       });
     });
     step += 1;
-    timer = setTimeout(playBar, BAR * 1000);
+  }
+
+  // looks a few times a second whether the next bar is due
+  function tick() {
+    const now = sound.now();
+    if (now === null || nextBar > now + 0.5) return;
+    nextBar = Math.max(nextBar, now); // the first one, or one that's late
+    playBar(nextBar - now);
+    nextBar += BAR;
   }
 
   return {
     start() {
-      if (playing || !sound.enabled) return;
-      playing = true;
-      playBar();
+      if (timer || !sound.enabled) return;
+      timer = setInterval(tick, 200);
+      tick();
     },
     stop() {
-      playing = false;
-      clearTimeout(timer);
+      clearInterval(timer);
+      timer = null;
     }
   };
 })();
@@ -1505,8 +1815,7 @@ function landingSquash() {
 }
 
 // ---------- Hazards ----------
-// forbidden circles the curve must avoid; drawn under the curve so the line
-// crossing through one still looks like a clear rule violation, not a secret
+// the hint: a pulsing dot where the hidden answer crosses the y-axis
 function drawHintIntercept() {
   if (!hintShown || hintIntercept === null) return;
   const { px, py } = toPx(0, hintIntercept);
@@ -1526,6 +1835,7 @@ function drawHintIntercept() {
   ctx.restore();
 }
 
+// the circles the line has to pass through; drawn under it
 function drawHazards() {
   if (!level || !level.hazards) return;
   const hintTarget = hintShown ? level.hazards.find((hz) => !hz.visited) : null;
@@ -1537,15 +1847,15 @@ function drawHazards() {
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(214, 61, 61, 0.2)';
     ctx.fill();
+    if (hz === hintTarget) {
+      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
+      ctx.strokeStyle = `rgba(255, 143, 171, ${0.6 + 0.4 * pulse})`;
+      ctx.lineWidth = 8 + 6 * pulse;
+      ctx.stroke();
+    }
     if (failed && !hz.visited) {
-      ctx.setLineDash([]);
       ctx.strokeStyle = 'rgba(176, 42, 42, 1)';
       ctx.lineWidth = 5;
-    } else if (hz === hintTarget) {
-      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
-      ctx.setLineDash([]);
-      ctx.strokeStyle = `rgba(255, 143, 171, ${0.6 + 0.4 * pulse})`;
-      ctx.lineWidth = 6 + 4 * pulse;
     } else {
       ctx.setLineDash([7, 6]);
       ctx.strokeStyle = 'rgba(176, 42, 42, 0.85)';
@@ -1559,12 +1869,14 @@ function drawHazards() {
 // ---------- Render ----------
 // the one place draw order is decided — later calls paint over earlier ones
 function render(dt = 0) {
-  drawGrid();
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  readPanelBox();
+  drawPaper();
   drawHazards();
   drawHintIntercept();
   drawCurve();
-  drawTrail(dt);
-  drawPortal(dt);
+  drawTrail();
+  drawPortal();
   drawCurveLabel();
   drawCube();
   drawBurst(dt);
@@ -1579,70 +1891,63 @@ function randRange(min, max) {
 let level = null;
 
 const START_Y = 7;
-const panelEl = document.querySelector('.panel');
+const START_MESSAGE = 'Enter an equation and press Start';
 
-// true if world point (x, y) would be drawn under the floating panel,
-// assuming the camera is at the origin (as it is at the start of a level)
-function isUnderPanel(x, y, marginPx) {
-  const rect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
-  const sx = canvasRect.left + viewW / 2 + x * PX;
-  const sy = canvasRect.top + viewH / 2 - y * PX;
-  return (
-    sx > rect.left - marginPx && sx < rect.right + marginPx &&
-    sy > rect.top - marginPx && sy < rect.bottom + marginPx
-  );
+// true if world point (x, y) would be covered at the start of a level. growPx
+// allows for the panel getting taller (on a small screen the free area does)
+function isUnderPanel(x, y, marginPx, growPx = 0) {
+  if (dailyMode) return false; // laid out without the panel in mind: centreView() moves it clear
+  if (!tight) return isCovered(viewW / 2 + x * PX, viewH / 2 - y * PX, marginPx, growPx);
+  return freeArea.left
+    ? freeArea.w / 2 + x * PX < marginPx
+    : freeArea.h / 2 - y * PX < marginPx;
 }
-
-// keeps a dropped-from-below-the-panel cube (phones) high enough above the
-// bottom of the screen to leave room for a line under it
-const PORTAL_HEADROOM = 2.5;
 
 // where a portal may appear: anywhere in x -23..23, y -10..10. The cube never
 // drops below MIN_SLIDE_SPEED, so it can climb up to a portal above it too.
 const PORTAL_AREA = { x: 23, y: 10 };
 
-// Levels are laid out inside the area visible at the start of a level
-// (camera at the origin), less a margin, so nothing spawns off-screen on
-// narrow windows such as phones.
+// The daily challenge has to be the same level on every screen, so it's laid out
+// in an area of its own, small enough for a phone; centreView() fits it in.
+const DAILY_AREA = { px: 12, viewX: 11, viewY: 6.5, xMax: 8, yTop: 5, portalX: 9.5, portalY: 4.5 };
+
+// Other levels are laid out inside the area visible at the start of a level (the
+// free area on a small screen), less a margin, so nothing spawns off-screen.
 function playBounds() {
-  const margin = 1.2;
-  const halfW = viewW / 2 / PX - margin;
-  const halfH = viewH / 2 / PX - margin;
+  if (dailyMode) return DAILY_AREA;
+  const w = tight ? freeArea.w : viewW;
+  const h = tight ? freeArea.h : viewH;
+  const viewX = w / 2 / PX; // how far the visible area reaches from its middle
+  const viewY = h / 2 / PX;
+  const margin = Math.max(1.2, PORTAL_RADIUS / PX); // the whole portal shows
+  const halfW = viewX - margin;
+  const halfH = viewY - margin;
   return {
+    px: PX, // the scale it's seen at: how many units the cube and portal take up
+    viewX,
+    viewY,
     xMax: Math.min(8, halfW),
-    yTop: Math.min(START_Y, halfH),
-    yBottom: Math.max(-7, -halfH),
+    yTop: Math.min(START_Y, viewY - CUBE_SIZE / PX - 0.1), // the whole cube shows
     // the portal's area, cut down to what's on screen on smaller windows
     portalX: Math.min(PORTAL_AREA.x, halfW),
     portalY: Math.min(PORTAL_AREA.y, halfH)
   };
 }
 
-// Drop the cube from as high as possible at a spot the panel doesn't cover.
-// When the panel spans the whole width (phones), drop it from just below
-// the panel instead.
+// drop the cube from as high as possible at a spot the panel doesn't cover
 function pickStart(b) {
+  let x = 0;
   for (let t = 0; t < 80; t++) {
-    const x = randRange(-b.xMax, b.xMax);
-    if (!isUnderPanel(x, b.yTop, CUBE_SIZE)) return { x, y: b.yTop };
+    x = randRange(-b.xMax, b.xMax);
+    if (!isUnderPanel(x, b.yTop, CUBE_SIZE, PANEL_GROWTH)) break;
   }
-  const x = randRange(-b.xMax, b.xMax);
-  let y = b.yTop;
-  while (y > b.yBottom + PORTAL_HEADROOM + 2 && isUnderPanel(x, y, CUBE_SIZE)) y -= 0.25;
-  return { x, y };
+  return { x, y: b.yTop };
 }
 
-// forbidden circles the curve can't pass through — introduced from round 2
-// onward, more of them as the round number climbs. Each one is centered
-// *on* the straight line between start and portal (with a small sideways
-// jitter, not dead-center every time), so the straight-line "obvious"
-// equation is always actually blocked by it and solving the level means
-// bending a real curve around it — a hazard placed off to the side would
-// just be decoration nothing ever has to react to.
+// The circles the line has to pass through: one, or two from level 8 on. Each is
+// set a little to one side of the straight line from the cube to the portal, so
+// the most obvious answer always misses it.
 function placeHazards(b, start, portalX, portalY) {
-  // every level has at least one hazard now, round 1 included; later rounds
-  // just get a second one
   const count = !dailyMode && round >= 8 ? 2 : 1;
   const hazards = [];
   const dx = portalX - start.x;
@@ -1650,6 +1955,7 @@ function placeHazards(b, start, portalX, portalY) {
   const pathLen = Math.hypot(dx, dy) || 1;
   const nx = -dy / pathLen;
   const ny = dx / pathLen;
+  const gap = Math.max(2.2, (PORTAL_RADIUS + 6) / b.px); // clear of the cube and the portal's ring
   for (let n = 0; n < count; n++) {
     for (let tries = 0; tries < 60; tries++) {
       const t = randRange(0.3, 0.7); // along the path, away from both ends
@@ -1659,9 +1965,10 @@ function placeHazards(b, start, portalX, portalY) {
       const hx = start.x + dx * t + nx * offset;
       const hy = start.y + dy * t + ny * offset;
       const clearOf = (x, y, pad) => Math.hypot(hx - x, hy - y) > r + pad;
-      if (clearOf(start.x, start.y, 2.2) && clearOf(portalX, portalY, 2.2) &&
+      if (clearOf(start.x, start.y, gap) && clearOf(portalX, portalY, gap) &&
           hazards.every((h) => Math.hypot(hx - h.x, hy - h.y) > r + h.r + 1) &&
-          !isUnderPanel(hx, hy, r * PX)) {
+          Math.abs(hx) + r < b.viewX && Math.abs(hy) + r < b.viewY &&
+          !isUnderPanel(hx, hy, r * PX, PANEL_GROWTH)) {
         hazards.push({ x: hx, y: hy, r });
         break;
       }
@@ -1714,54 +2021,97 @@ function formatPoly(c) {
   return terms.join('+');
 }
 
-function answerIsValid(f, start, portal, hazards) {
+// the same polynomial as a function
+const polyFunction = (c) => (x) => c.reduceRight((sum, k) => sum * x + k, 0);
+
+function answerIsValid(f, b, start, portal, hazards) {
   const lo = Math.min(start.x, portal.x) - 0.5;
   const hi = Math.max(start.x, portal.x) + 0.5;
+  const maxY = Math.min(12, b.viewY + OFF_SCREEN / b.px);
   for (let x = lo; x <= hi; x += 0.05) {
     const y = f(x);
-    if (!Number.isFinite(y) || Math.abs(y) > 12) return false;
+    if (!Number.isFinite(y) || Math.abs(y) > maxY) return false;
   }
   if (!(Math.abs(f(portal.x) - portal.y) < 0.01)) return false;
   if (!(f(start.x) < start.y - 1)) return false;
-  return hazards.every((hz) => Math.abs(f(hz.x) - hz.y) < 0.01);
+  if (!hazards.every((hz) => Math.abs(f(hz.x) - hz.y) < 0.01)) return false;
+  // at full size too: that's how a big screen shows the daily challenge
+  return answerWins(f, b.px, start, portal, hazards) && answerWins(f, FULL_PX, start, portal, hazards);
+}
+
+// Follows the cube along the answer by the rules of a real run (checkPortal): the
+// line can bend past the portal on its way to a circle, and that would lose.
+function answerWins(f, px, start, portal, hazards) {
+  const dir = Math.sign(portal.x - start.x);
+  const half = CUBE_SIZE / 2 / px;
+  let wasInside = false;
+  let slope;
+  for (let x = start.x; (x - portal.x) * dir < 3; x += (dir * 0.05) / Math.hypot(1, slope)) {
+    slope = numericSlope(f, x);
+    const middle = cubeMiddle(x, f(x), slope, half);
+    const inside = Math.hypot(middle.x - portal.x, middle.y - portal.y) < portalCatch(px);
+    const [from, to] = dir > 0 ? [start.x, x] : [x, start.x];
+    if (inside && hazards.every((hz) => to >= hz.x - hz.r && from <= hz.x + hz.r)) return true;
+    if (wasInside && !inside) return false;
+    wasInside = inside;
+  }
+  return false;
 }
 
 function newLevel() {
+  // measure the panel as it is at the start of a level, not as the last one left it
+  eqInput.value = '';
+  updateEqPreview();
+  statusMsg.textContent = START_MESSAGE;
+  measureFreeArea();
   for (let attempt = 0; attempt < 2000; attempt++) {
     const b = playBounds();
     const start = pickStart(b);
     const portalX = randRange(-b.portalX, b.portalX);
     const portalY = randRange(-b.portalY, b.portalY);
     if (Math.abs(portalX - start.x) < 3) continue;
-    if (isUnderPanel(portalX, portalY, PORTAL_RADIUS * 1.5)) continue;
+    if (isUnderPanel(portalX, portalY, PORTAL_RADIUS * 1.5, PANEL_GROWTH - PORTAL_RADIUS / 2)) continue;
     const hazards = placeHazards(b, start, portalX, portalY);
     if (hazards.length === 0) continue;
 
     const pts = [{ x: start.x, y: start.y - 2 }, ...hazards.map((h) => ({ x: h.x, y: h.y })), { x: portalX, y: portalY }]
       .sort((p, q) => p.x - q.x);
     if (new Set(pts.map((p) => p.x.toFixed(6))).size !== pts.length) continue;
-    const coeffs = interpolatePoly(pts);
-    if (!coeffs) continue;
-    const answer = formatPoly(coeffs);
-    let f;
-    try {
-      f = compileEquation(answer);
-    } catch (e) {
-      continue;
-    }
+    const solved = interpolatePoly(pts);
+    if (!solved) continue;
+    const coeffs = solved.map((k) => Number(k.toFixed(6))); // as formatPoly() writes them
+    const f = polyFunction(coeffs);
     const portal = { x: portalX, y: portalY };
-    if (!answerIsValid(f, start, portal, hazards)) continue;
+    if (!answerIsValid(f, b, start, portal, hazards)) continue;
+    // Hint puts a dot where the answer crosses the y-axis, so that spot should be
+    // in view: not behind the portal, the cube, or the panel once it has grown to
+    // fit an equation and the hint's text. On a tiny screen that may be
+    // impossible, so stop insisting after a while.
+    const crossY = f(0);
+    const dotR = 12;
+    const dotClearOf = (x, y, r) => Math.hypot(x, crossY - y) > (r + dotR) / b.px;
+    const hintInView = Math.abs(crossY) < b.viewY - 0.5 &&
+      !isUnderPanel(0, crossY, dotR, PANEL_GROWTH) &&
+      dotClearOf(portalX, portalY, PORTAL_RADIUS) &&
+      dotClearOf(start.x, start.y + CUBE_SIZE / 2 / b.px, CUBE_SIZE * 0.7); // to its corners
+    if (!hintInView && attempt < 300) continue;
 
     parLen = computePar(start.x, start.y, portalX, portalY);
-    level = { startX: start.x, startY: start.y, portalX, portalY, hazards, answer };
+    level = { startX: start.x, startY: start.y, portalX, portalY, hazards, answer: formatPoly(coeffs) };
     return;
   }
-  throw new Error('could not build a solvable level');
+  loadFixedLevel(); // the window is too small to fit one: use the tutorial's
 }
 
+const HINT_AFTER_FAILS = 2; // Hint unlocks after this many fails at one level
 let levelFails = 0;
 let hintShown = false;
 const hintBtn = document.getElementById('hintBtn');
+// a fail is a run that doesn't make it, or a line Start refuses for missing a circle
+function countFail() {
+  levelFails += 1;
+  hintBtn.disabled = levelFails < HINT_AFTER_FAILS && !tutorialStep;
+}
 // the hint reveals where the answer curve crosses the y-axis
 let hintIntercept = null;
 function hintInterceptText() {
@@ -1769,7 +2119,7 @@ function hintInterceptText() {
     const v = compileEquation(level.answer)(0);
     if (!Number.isFinite(v)) return null;
     hintIntercept = Math.round(v * 100) / 100;
-    return `Hint: the line crosses the y-axis at y = ${hintIntercept}. Look for the pulsing dot.`;
+    return `Hint: the line crosses the y-axis at y\u00a0=\u00a0${hintIntercept}. Look for the pulsing dot.`;
   } catch (e) {
     return null;
   }
@@ -1778,19 +2128,23 @@ hintBtn.addEventListener('click', () => {
   const wasTutorialHint = tutorialStep === 4;
   if (wasTutorialHint) setTutorialStep(5);
   hintShown = true;
-  sound.click();
+  levelRetried = true; // a win with a hint isn't a first-try clear
   const base = hintInterceptText() || 'Hint: aim the line through the glowing red circle.';
   statusMsg.textContent = wasTutorialHint
     ? base + ' Step 5: click Reset to begin Level 1.'
     : base;
+  // go back to the level if the dot is hidden or the graph was dragged away
+  readPanelBox(); // the hint has just made it taller
+  if (!running && hintIntercept !== null && isHidden(toPx(0, hintIntercept), 12)) centreView();
+  curveLabel = null; // it could be over the dot
 });
 
 function beginLevel(message, keepEquation = false) {
   clearTimeout(resultTimer);
-  levelFails = 0;
+  if (!keepEquation) levelFails = 0; // only a new level clears it, not a retry
   hintShown = false;
   hintIntercept = null;
-  hintBtn.disabled = true;
+  hintBtn.disabled = levelFails < HINT_AFTER_FAILS;
   hideResult();
   running = false;
   onCurve = false;
@@ -1798,12 +2152,12 @@ function beginLevel(message, keepEquation = false) {
   ballAngle = 0;
   failed = false;
   equationFn = null;
-  camX = 0;
-  camY = 0;
   if (!keepEquation) eqInput.value = '';
   equationText = '';
   trail = [];
+  burst = null;
   prevCubeX = null;
+  insidePortal = false;
   landedAt = 0;
   autoFollow = true;
   updateEqPreview();
@@ -1813,31 +2167,43 @@ function beginLevel(message, keepEquation = false) {
 
   ball = { x: level.startX, y: level.startY, vx: 0, vy: 0, v: 0 };
   portal = { x: level.portalX, y: level.portalY };
-  stoppedFor = 0;
   slideTime = 0;
   runTime = 0;
 
   statusMsg.textContent = message;
-  if (level && level.hazards) level.hazards.forEach((hz) => { hz.visited = false; hz.hit = undefined; });
+  centreView();
+  level.hazards.forEach((hz) => { hz.visited = false; });
   updateRoundBadge();
   updateStreakUI();
+  describeLevel();
   render();
 }
 
-// a brand new layout (first load and after "Next level")
-// the very first level of a new game: one straight line, one circle, plus a
-// plain-language hint. Its answer is y = -x/3 + 2, which passes the circle at
-// (0, 2) on its way from the start (-6, 4) to the portal (6, 0).
+// the level in words, for anyone who can't see the graph
+function describeLevel() {
+  const at = (x, y) => `(${x.toFixed(1)}, ${y.toFixed(1)})`;
+  const circles = level.hazards.map((hz) => at(hz.x, hz.y));
+  canvas.setAttribute('aria-label', `Graph. The cube drops from ${at(level.startX, level.startY)}. ` +
+    `Red circle${circles.length > 1 ? 's' : ''} at ${circles.join(' and ')}. Portal at ${at(level.portalX, level.portalY)}.`);
+}
+
+// The tutorial's level: one straight line, one circle. Its answer is
+// y = -x/3 + 2, which passes under the cube at (-6, 6) and through the circle at
+// (0, 2) on its way to the portal at (6, 0).
 const TUTORIAL_LEVEL = {
   startX: -6, startY: 6, portalX: 6, portalY: 0,
   hazards: [{ x: 0, y: 2, r: 0.7 }],
   answer: '(-0.333333)*x+(2)'
 };
+function loadFixedLevel() {
+  level = JSON.parse(JSON.stringify(TUTORIAL_LEVEL));
+  parLen = computePar(level.startX, level.startY, level.portalX, level.portalY);
+}
 let tutorialPending = false;
-let tutorialStep = 0; // 0 when no tutorial is running, otherwise 1..3
+let tutorialStep = 0; // 0 when no tutorial is running, otherwise 1..5
 const TUTORIAL_ANSWER = '-x/3+2';
 const TUTORIAL_MESSAGES = {
-  1: 'Step 1: type the equation shown in grey in the box.',
+  1: `Step 1: type the grey equation in the box:\n${TUTORIAL_ANSWER}`, // on a line of its own, or it could be split after the minus
   2: 'Step 2: click Start to drop the cube.',
   3: 'Step 3: watch the cube slide. Pass through the red circle to reach the portal.',
   4: 'Step 4: Hint unlocks after 2 fails and shows where the line crosses the y-axis. Click Hint now.',
@@ -1846,13 +2212,13 @@ const TUTORIAL_MESSAGES = {
 const TUTORIAL_TARGETS = { 1: '.eq-field', 2: '#startBtn', 4: '#hintBtn', 5: '#resetBtn' };
 const skipTutorialBtn = document.getElementById('skipTutorialBtn');
 const DEFAULT_PLACEHOLDER = eqInput.placeholder;
-let tutorialWon = false;
 
-function setTutorialStep(n) {
+// `lead` is what just happened, to go before the instruction
+function setTutorialStep(n, lead = '') {
   tutorialStep = n;
   document.querySelectorAll('.tutorial-highlight').forEach((el) => el.classList.remove('tutorial-highlight'));
   if (n && TUTORIAL_TARGETS[n]) document.querySelector(TUTORIAL_TARGETS[n]).classList.add('tutorial-highlight');
-  if (n) statusMsg.textContent = TUTORIAL_MESSAGES[n];
+  if (n) statusMsg.textContent = `${lead} ${TUTORIAL_MESSAGES[n]}`.trim();
   eqInput.placeholder = n ? TUTORIAL_ANSWER : DEFAULT_PLACEHOLDER;
   if (n === 4) hintBtn.disabled = false;
   skipTutorialBtn.hidden = !n;
@@ -1867,41 +2233,42 @@ function endTutorial() {
 // the tutorial is not a level: from here the next level shown is Level 1
 function startLevelOne() {
   endTutorial();
-  tutorialWon = false;
   round = 1;
   levelRetried = false;
   newLevel();
-  beginLevel('Enter an equation and press Start');
+  beginLevel(START_MESSAGE);
 }
 
-skipTutorialBtn.addEventListener('click', () => startLevelOne());
+skipTutorialBtn.addEventListener('click', () => {
+  startLevelOne();
+  focusEquation();
+});
 
 function setupRound() {
   levelRetried = false;
   if (tutorialPending && !dailyMode) {
     tutorialPending = false;
-    level = JSON.parse(JSON.stringify(TUTORIAL_LEVEL));
-    parLen = computePar(level.startX, level.startY, level.portalX, level.portalY);
+    loadFixedLevel();
     beginLevel('');
     setTutorialStep(1);
+    measureFreeArea(); // the panel is taller during the tutorial
+    centreView();
     return;
   }
+  endTutorial(); // it may have been left half-way
   newLevel();
-  beginLevel('Enter an equation and press Start');
+  beginLevel(START_MESSAGE);
 }
 
 // same start and portal: used by Reset and "Try again". The last equation
-// stays in the box so it can be tweaked instead of retyped.
+// stays in the box so it can be tweaked instead of retyped. Its line is drawn
+// again only if Start would accept it, so one that misses a circle stays hidden.
 function retryLevel() {
   levelRetried = true;
   beginLevel('Same level. Adjust your equation and press Start', true);
-  if (tutorialStep) setTutorialStep(eqInput.value.trim() ? 2 : 1);
-  try {
-    equationFn = compileEquation(eqInput.value);
-    equationText = eqInput.value;
-  } catch (e) {
-    equationFn = null;
-  }
+  equationFn = typedLine();
+  if (equationFn) equationText = eqInput.value;
+  if (tutorialStep) setTutorialStep(equationFn ? 2 : 1);
 }
 
 // ---------- Physics ----------
@@ -1945,13 +2312,14 @@ const FRICTION = 0.04;
 const MAX_SLIDE_SECONDS = 15;
 const MAX_RUN_SECONDS = 25;
 
-// measured against the level's own view (camera at the origin), so dragging
-// the graph around mid-run can't make the cube "fall off the screen"
+const OFF_SCREEN = 160; // how many pixels out of view the cube can go before the run is over
+
+// measured against the level's own view (where the camera rests at the start), so
+// dragging the graph around mid-run can't make the cube "fall off the screen"
 function isOffScreen() {
-  const px = viewW / 2 + ball.x * PX;
-  const py = viewH / 2 - ball.y * PX;
-  const margin = 160;
-  return px < -margin || px > viewW + margin || py < -margin || py > viewH + margin;
+  const px = viewW / 2 + (ball.x - homeX) * PX;
+  const py = viewH / 2 - (ball.y - homeY) * PX;
+  return px < -OFF_SCREEN || px > viewW + OFF_SCREEN || py < -OFF_SCREEN || py > viewH + OFF_SCREEN;
 }
 
 function stepPhysics(dt) {
@@ -1983,7 +2351,7 @@ function stepPhysics(dt) {
       everLanded = true;
       landedAt = Date.now();
       sound.land();
-      statusMsg.textContent = 'Sliding to the portal...';
+      if (tutorialStep !== 3) statusMsg.textContent = 'Sliding to the portal...';
     }
   } else {
     // sliding along the curve towards the portal. ball.v is speed along the
@@ -2024,44 +2392,58 @@ function stepPhysics(dt) {
 // little slack), measured from the drawn cube rather than the point where it
 // touches the line, so a win always looks like one. Checked on the line and
 // in the air.
-const PORTAL_CATCH = PORTAL_RADIUS / PX + 0.35;
+const portalCatch = (px) => PORTAL_RADIUS / px + 0.35;
+let insidePortal = false;
 
 // the cube's x as of the previous sub-step, so a fast step can't skip a circle
 let prevCubeX = null;
 
-// does the curve pass through this circle at all? sampled finely across the circle
-function curveHitsCircle(hz) {
+// does this line pass through the circle? sampled finely across it
+function lineHitsCircle(f, hz) {
   for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.01) {
-    const y = curveAt(x);
-    if (Number.isFinite(y) && Math.hypot(x - hz.x, y - hz.y) <= hz.r) return true;
+    if (Math.hypot(x - hz.x, f(x) - hz.y) <= hz.r) return true; // never for a NaN
   }
   return false;
 }
+const lineHitsAllCircles = (f) => level.hazards.every((hz) => lineHitsCircle(f, hz));
 
-// a circle counts as passed once the cube has moved across its x-span, as long
-// as the curve really does pass through that circle
+// the line in the box, or null if Start wouldn't accept it
+function typedLine() {
+  try {
+    const f = compileEquation(eqInput.value);
+    return lineHitsAllCircles(f) ? f : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// A circle counts as passed once the cube has moved across it. Start has already
+// checked that the line goes through every one of them.
 function markHazardsVisited() {
-  if (!level || !level.hazards || !ball) return;
   const a = prevCubeX === null ? ball.x : prevCubeX;
   const lo = Math.min(a, ball.x), hi = Math.max(a, ball.x);
   prevCubeX = ball.x;
   for (const hz of level.hazards) {
-    if (hz.visited || hi < hz.x - hz.r || lo > hz.x + hz.r) continue;
-    if (hz.hit === undefined) hz.hit = curveHitsCircle(hz);
-    if (hz.hit) hz.visited = true;
+    if (hi >= hz.x - hz.r && lo <= hz.x + hz.r) hz.visited = true;
   }
 }
 
 function checkPortal() {
   const pose = getCubePose();
-  if (Math.hypot(pose.x - portal.x, pose.y - portal.y) >= PORTAL_CATCH) return;
-  if (level.hazards && level.hazards.some((hz) => !hz.visited)) {
-    const missed = level.hazards.filter((hz) => !hz.visited).length;
-    failLevel(missed === 1
-      ? 'You missed a red circle. The one that is still outlined is the one to hit.'
-      : `You missed ${missed} red circles. Each one still outlined must be hit.`);
+  const missed = level.hazards.filter((hz) => !hz.visited).length;
+  if (Math.hypot(pose.x - portal.x, pose.y - portal.y) >= portalCatch(PX)) {
+    if (insidePortal) { // it went in, wasn't let through, and is out again
+      failLevel(missed === 1
+        ? 'You missed a red circle. The one that is still outlined is the one to hit.'
+        : `You missed ${missed} red circles. Each one still outlined must be hit.`);
+    }
     return;
   }
+  insidePortal = true;
+  // Going down a steep line, the cube's middle is ahead of the point where it
+  // touches the line, so it can get here just before that point has crossed the
+  // last circle. Give it the chance to.
+  if (missed) return;
   running = false;
   statusMsg.textContent = 'Portal reached!';
   trail = []; // the slash vanishes as the cube is pulled into the portal
@@ -2075,33 +2457,29 @@ function checkPortal() {
     // to the Hint and Reset steps so both buttons get explained
     resultTimer = setTimeout(() => {
       resetBtn.disabled = false;
-      setTutorialStep(4);
-      statusMsg.textContent = 'You did it! ' + TUTORIAL_MESSAGES[4];
+      setTutorialStep(4, 'You did it!');
     }, absorb.duration + 250);
     return;
   }
 
+  readProgress();
   totalWins += 1;
-  saveNum('slideit-wins', totalWins);
+  saveCount('slideit-wins', totalWins);
   // a win only counts toward the streak if the level was solved first try;
   // the daily challenge keeps no streak at all
-  if (!dailyMode) {
-    if (levelRetried) {
-      streak = 0;
-    } else {
-      streak += 1;
-      if (streak > bestStreak) {
-        bestStreak = streak;
-        saveNum('slideit-best-streak', bestStreak);
-      }
+  if (dailyMode) {
+    dailyWins += 1;
+    saveCount('slideit-daily-wins', dailyWins);
+  } else if (levelRetried) {
+    streak = 0;
+  } else {
+    streak += 1;
+    if (streak > bestStreak) {
+      bestStreak = streak;
+      saveCount('slideit-best-streak', bestStreak);
     }
   }
   updateStreakUI();
-
-  if (dailyMode) {
-    dailyWins += 1;
-    saveNum('slideit-daily-wins', dailyWins);
-  }
 
   resultTimer = setTimeout(() => showResult(true), absorb.duration + 250);
 }
@@ -2136,13 +2514,6 @@ function update(dt) {
     }
   }
 
-  if (running && onCurve && Math.abs(ball.v) < 0.02) {
-    stoppedFor += dt;
-    if (stoppedFor > 1.5) failLevel('The cube got stuck on the line.');
-  } else {
-    stoppedFor = 0;
-  }
-
   if (running) {
     runTime += dt;
     if (onCurve) slideTime += dt;
@@ -2156,18 +2527,14 @@ let slideTime = 0;
 let runTime = 0;
 let everLanded = false;
 
-let stoppedFor = 0;
-
 function failLevel(reason) {
   running = false;
   failed = true;
-  stoppedFor = 0;
-  levelFails += 1;
-  hintBtn.disabled = levelFails < 2 && !tutorialStep;
+  countFail();
   statusMsg.textContent = reason;
   if (!everLanded) sound.fall();
   if (tutorialStep === 3) {
-    setTutorialStep(4);
+    setTutorialStep(4, reason);
     return;
   }
   resultTimer = setTimeout(() => showResult(false, reason), 700);
@@ -2218,6 +2585,7 @@ function showResult(success, reason) {
   }
   resultPrimary.textContent = success ? (dailyMode ? 'Back to menu' : 'Next level') : 'Try again';
   resultEl.hidden = false;
+  syncCovered();
   resultPrimary.focus();
   if (success) sound.win();
   else sound.lose();
@@ -2225,19 +2593,12 @@ function showResult(success, reason) {
 
 function hideResult() {
   resultEl.hidden = true;
+  syncCovered();
 }
 
 resultPrimary.addEventListener('click', () => {
   if (resultSuccess && dailyMode) {
-    hideResult();
-    dailyMode = false;
-    rng = Math.random;
-    startScreen.hidden = false;
-    return;
-  }
-  if (resultSuccess && tutorialWon) {
-    tutorialWon = false;
-    setupRound();
+    showMenu();
     return;
   }
   if (resultSuccess) {
@@ -2246,8 +2607,7 @@ resultPrimary.addEventListener('click', () => {
   } else {
     retryLevel();
   }
-  eqInput.focus();
-  eqInput.setSelectionRange(eqInput.value.length, eqInput.value.length);
+  focusEquation();
 });
 
 // eases the camera toward the cube while it's sliding, so the portal end of
@@ -2255,57 +2615,44 @@ resultPrimary.addEventListener('click', () => {
 function followCamera(dt) {
   if (!running || !autoFollow || !ball) return;
   const k = 1 - Math.exp(-dt * 4);
-  camX += (ball.x - camX) * k;
-  camY += (ball.y - camY) * k;
+  const { dx, dy } = panelNear ? freeOffset() : { dx: 0, dy: 0 }; // in the clear, not behind the panel
+  camX += (ball.x - dx - camX) * k;
+  camY += (ball.y + dy - camY) * k;
 }
 
 // ---------- Main loop ----------
 let lastTime = performance.now();
 function loop(now) {
+  requestAnimationFrame(loop); // first, so an error in one frame can't stop the game
   const dt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
+  if (!startScreen.hidden && !startScreen.classList.contains('is-leaving')) return; // the menu covers it all
+  if (window.devicePixelRatio !== pixelRatio) refit(); // on another screen now, which isn't a resize
   update(dt);
   followCamera(dt);
   render(dt);
-  requestAnimationFrame(loop);
 }
 
 // ---------- Events ----------
-// does the curve pass through every one of this level's constraint circles?
-// sampled densely across each circle's own x-range
-function curveHitsAllHazards() {
-  if (!level.hazards || !level.hazards.length) return true;
-  return level.hazards.every((hz) => {
-    for (let x = hz.x - hz.r; x <= hz.x + hz.r; x += 0.02) {
-      let y;
-      try {
-        y = equationFn(x);
-      } catch (e) {
-        continue;
-      }
-      if (typeof y === 'number' && Number.isFinite(y) && Math.hypot(x - hz.x, y - hz.y) <= hz.r) {
-        return true;
-      }
-    }
-    return false;
-  });
-}
-
 startBtn.addEventListener('click', () => {
+  let line;
   try {
-    equationFn = compileEquation(eqInput.value);
+    line = compileEquation(eqInput.value);
   } catch (e) {
     statusMsg.textContent = e.message;
+    if (tutorialStep) setTutorialStep(tutorialStep, e.message);
     sound.lose();
     return;
   }
-  if (!curveHitsAllHazards()) {
+  if (!lineHitsAllCircles(line)) {
+    equationFn = null; // don't leave the last line up as if it were this one
+    countFail();
     statusMsg.textContent = 'Your line must pass through every red circle. Try a different equation.';
+    if (tutorialStep) setTutorialStep(Math.max(tutorialStep, 4), 'Your line must pass through the red circle.');
     sound.lose();
-    equationFn = null;
-    if (tutorialStep === 2) setTutorialStep(4);
     return;
   }
+  equationFn = line;
   equationText = eqInput.value;
   prevCubeX = null;
   trail = [];
@@ -2318,20 +2665,28 @@ startBtn.addEventListener('click', () => {
   ball.vy = 0;
   statusMsg.textContent = 'Cube is falling...';
   running = true;
-  if (tutorialStep === 2) setTutorialStep(3);
+  if (tutorialStep === 1 || tutorialStep === 2) setTutorialStep(3);
 });
 
 resetBtn.addEventListener('click', () => {
   if (absorb && !tutorialStep) return; // the cube is already going into the portal
-  if (tutorialStep) {
-    startLevelOne();
-    return;
-  }
-  retryLevel();
+  if (tutorialStep) startLevelOne();
+  else retryLevel();
+  focusEquation();
 });
 
+// Ready to type, with the cursor at the end. Not on a phone or tablet: its
+// keyboard would come up over the level before there's been a look at it.
+const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
+function focusEquation() {
+  if (touchOnly.matches) return;
+  eqInput.focus();
+  eqInput.setSelectionRange(eqInput.value.length, eqInput.value.length);
+}
+
 eqInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') startBtn.click();
+  // holding Enter down is one try, not many
+  if (e.key === 'Enter' && !e.repeat) startBtn.click();
   else if (e.key.length === 1 || e.key === 'Backspace') sound.type();
 });
 
@@ -2343,16 +2698,25 @@ function updateEqPreview() {
 }
 eqInput.addEventListener('input', () => {
   updateEqPreview();
-  if (tutorialStep === 1 && eqInput.value.trim()) setTutorialStep(2);
+  // the tutorial moves on to Start once the line in the box is one it accepts
+  if (tutorialStep === 1 || tutorialStep === 2) {
+    const step = typedLine() ? 2 : 1;
+    if (step !== tutorialStep) setTutorialStep(step);
+  }
 });
 
-// any button gets a soft click; the first gesture also unlocks audio and
-// starts the background music
-document.addEventListener('pointerdown', () => {
-  sound.unlock();
-  music.start();
-}, { once: true });
+// Browsers only allow sound after a click, a tap or a key press (other than
+// Escape), so that's also what starts the music. Setting the sound up takes a
+// moment: with a mouse it's done as the button goes down, before the click lands.
+document.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse') music.start();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') music.start();
+});
 document.addEventListener('click', (e) => {
+  music.start();
+  // any button gets a soft click
   const btn = e.target.closest('button');
   if (btn && btn !== startBtn && btn !== soundToggle) sound.click();
 });
@@ -2363,34 +2727,58 @@ function syncSoundToggle() {
   soundToggle.title = sound.enabled ? 'Sound on' : 'Sound off';
 }
 soundToggle.addEventListener('click', () => {
-  sound.toggle();
+  if (!sound.toggle()) music.stop();
   syncSoundToggle();
-  if (sound.enabled) music.start();
-  else music.stop();
 });
 syncSoundToggle();
 
 // ---------- Main menu ----------
 const startScreen = document.getElementById('startScreen');
+const menuBtn = document.getElementById('menuBtn');
+const demoClip = document.querySelector('.demo video');
+const stillPlease = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// What's behind the menu, a sheet or the result card can't be clicked, so the Tab
+// key and screen readers shouldn't reach it either.
+function syncCovered() {
+  const sheetOpen = document.querySelector('.menu-sheet:not([hidden])') !== null;
+  for (const el of [canvas, panelEl, menuBtn]) el.inert = !startScreen.hidden || !resultEl.hidden;
+  for (const el of startScreen.querySelectorAll('.menu-left, .menu-right')) el.inert = sheetOpen;
+}
+
 function enterGame() {
   startScreen.classList.add('is-leaving');
   setTimeout(() => {
     startScreen.hidden = true;
     startScreen.classList.remove('is-leaving');
-    eqInput.focus();
+    demoClip.pause();
+    syncCovered();
+    focusEquation();
   }, 250);
 }
 
-// leaves the level in progress (if any) and returns to the main menu
-document.getElementById('menuBtn').addEventListener('click', () => {
+// leaves the level in progress, if any
+function showMenu() {
   clearTimeout(resultTimer);
   hideResult();
   running = false;
   failed = false;
   absorb = null;
-  if (dailyMode) { dailyMode = false; rng = Math.random; }
+  dailyMode = false;
+  rng = Math.random;
   startScreen.hidden = false;
-});
+  syncCovered();
+  startScreen.focus({ preventScroll: true });
+  if (!stillPlease) demoClip.play().catch(() => {}); // it can't play: the first frame stays up
+}
+menuBtn.addEventListener('click', showMenu);
+
+// someone who has asked for less motion can start the clip themselves
+if (stillPlease) {
+  demoClip.autoplay = false;
+  demoClip.pause();
+  demoClip.controls = true;
+}
 
 document.getElementById('newGameBtn').addEventListener('click', () => {
   dailyMode = false;
@@ -2462,15 +2850,16 @@ let selectedCubeId = loadStr('slideit-cube-skin', 'classic');
 let selectedTrailId = loadStr('slideit-trail-skin', 'ink');
 let selectedPortalId = loadStr('slideit-portal-skin', 'classic');
 
-const pickSkin = (list, id) => list.find((s) => s.id === id) || list[0];
+// the first skin of each kind is worn if the chosen one isn't unlocked, or isn't
+// there any more
+const pickSkin = (list, id) => list.find((s) => s.id === id && s.unlocked()) || list[0];
 function cubeHue() { return pickSkin(CUBE_SKINS, selectedCubeId).hue; }
 function portalHue() { return pickSkin(PORTAL_SKINS, selectedPortalId).hue; }
 function trailRGB() { return pickSkin(TRAIL_SKINS, selectedTrailId).rgb; }
 
 function renderSkinGrid() {
-  const root = document.getElementById('skinGrid');
-  root.innerHTML = '';
-  root.append(
+  readProgress();
+  document.getElementById('skinGrid').replaceChildren(
     skinSection('Cube', CUBE_SKINS, selectedCubeId, (id) => { selectedCubeId = id; saveStr('slideit-cube-skin', id); },
       (s) => `<img src="assets/cube.png" alt="" style="filter: hue-rotate(${s.hue}deg)">`),
     skinSection('Trail', TRAIL_SKINS, selectedTrailId, (id) => { selectedTrailId = id; saveStr('slideit-trail-skin', id); },
@@ -2480,121 +2869,97 @@ function renderSkinGrid() {
   );
 }
 
-function skinSection(title, list, selectedId, setSelected, previewHTML) {
+function skinSection(title, list, chosenId, choose, previewHTML) {
   const wrap = document.createElement('div');
   wrap.className = 'skin-section';
-  const heading = document.createElement('h3');
-  heading.className = 'skin-section-title';
-  heading.textContent = title;
-  const grid = document.createElement('div');
-  grid.className = 'skin-grid';
-  for (const skin of list) {
-    const unlocked = skin.unlocked();
-    const el = document.createElement('div');
+  wrap.innerHTML = `<h3 class="skin-section-title">${title}</h3><div class="skin-grid"></div>`;
+  const swatches = list.map((skin) => {
+    const el = document.createElement('button');
+    el.type = 'button';
     el.className = 'skin-swatch';
-    el.dataset.locked = String(!unlocked);
-    el.dataset.selected = String(unlocked && selectedId === skin.id);
+    el.disabled = !skin.unlocked();
     el.innerHTML = `
       ${previewHTML(skin)}
       <span class="skin-name">${skin.name}</span>
-      <span class="skin-req">${unlocked ? (selectedId === skin.id ? 'Selected' : 'Tap to wear') : skin.req}</span>
+      <span class="skin-req">${skin.req}</span>
     `;
-    if (unlocked) {
-      el.addEventListener('click', () => {
-        setSelected(skin.id);
-        sound.click();
-        renderSkinGrid();
-      });
-    }
-    grid.appendChild(el);
-  }
-  wrap.append(heading, grid);
+    el.addEventListener('click', () => {
+      choose(skin.id);
+      mark(skin);
+    });
+    return el;
+  });
+  const mark = (worn) => list.forEach((skin, i) => {
+    if (swatches[i].disabled) return;
+    swatches[i].setAttribute('aria-pressed', String(skin === worn));
+    swatches[i].querySelector('.skin-req').textContent = skin === worn ? 'Selected' : 'Tap to wear';
+  });
+  mark(pickSkin(list, chosenId));
+  wrap.querySelector('.skin-grid').append(...swatches);
   return wrap;
 }
 
-document.getElementById('skinsBtn').addEventListener('click', () => {
-  renderSkinGrid();
-  openSheet('skinsSheet');
-});
-
-function openSheet(id) {
+let sheetOpener = null; // the button that opened the sheet, to go back to
+function openSheet(id, opener) {
   const sheet = document.getElementById(id);
   sheet.hidden = false;
-  sheet.querySelector('button').focus();
+  sheetOpener = opener;
+  syncCovered();
+  sheet.querySelector('button').focus({ preventScroll: true });
 }
-document.getElementById('creditsBtn').addEventListener('click', () => openSheet('creditsSheet'));
-document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    btn.closest('.menu-sheet').hidden = true;
-  });
+function closeSheet() {
+  const sheet = document.querySelector('.menu-sheet:not([hidden])');
+  if (!sheet) return;
+  sheet.hidden = true;
+  syncCovered();
+  sheetOpener.focus();
+}
+document.getElementById('skinsBtn').addEventListener('click', (e) => {
+  renderSkinGrid();
+  openSheet('skinsSheet', e.currentTarget);
 });
+document.getElementById('creditsBtn').addEventListener('click', (e) => openSheet('creditsSheet', e.currentTarget));
+document.querySelectorAll('[data-close-sheet]').forEach((btn) => btn.addEventListener('click', closeSheet));
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  document.querySelectorAll('.menu-sheet:not([hidden])').forEach((sheet) => { sheet.hidden = true; });
+  if (e.key === 'Escape') closeSheet();
 });
 
 // ---------- Drag to pan ----------
-let dragging = false;
-let dragStart = null; // { px, py, camX, camY }
+// mouse, finger or pen. The canvas keeps hold of the pointer until it's let go,
+// even outside the window.
+let drag = null; // { x, y, camX, camY } where it started
 
-canvas.addEventListener('mousedown', (e) => {
-  dragging = true;
-  autoFollow = false; // a manual drag takes over from the camera until the next level
-  const rect = canvas.getBoundingClientRect();
-  dragStart = {
-    px: (e.clientX - rect.left) * (viewW / rect.width),
-    py: (e.clientY - rect.top) * (viewH / rect.height),
-    camX,
-    camY
-  };
-  canvas.style.cursor = 'grabbing';
+const holdGraph = (e) => { drag = { x: e.clientX, y: e.clientY, camX, camY }; };
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!e.isPrimary || e.button !== 0) return; // the first finger, or the left button
+  canvas.setPointerCapture(e.pointerId);
+  holdGraph(e);
 });
-
-window.addEventListener('mousemove', (e) => {
-  if (!dragging || !dragStart) return;
-  const rect = canvas.getBoundingClientRect();
-  const px = (e.clientX - rect.left) * (viewW / rect.width);
-  const py = (e.clientY - rect.top) * (viewH / rect.height);
-  camX = dragStart.camX - (px - dragStart.px) / PX;
-  camY = dragStart.camY + (py - dragStart.py) / PX;
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || !e.isPrimary) return;
+  if (running && autoFollow) {
+    // a tap leaves the camera with the cube; a real drag takes it over for good
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+    autoFollow = false;
+    holdGraph(e);
+  }
+  camX = drag.camX - (e.clientX - drag.x) / PX;
+  camY = drag.camY + (e.clientY - drag.y) / PX;
 });
-
-window.addEventListener('mouseup', () => {
-  dragging = false;
-  dragStart = null;
-  canvas.style.cursor = 'grab';
-});
-
-// touch support
-canvas.addEventListener('touchstart', (e) => {
-  const t = e.touches[0];
-  dragging = true;
-  autoFollow = false;
-  const rect = canvas.getBoundingClientRect();
-  dragStart = {
-    px: (t.clientX - rect.left) * (viewW / rect.width),
-    py: (t.clientY - rect.top) * (viewH / rect.height),
-    camX,
-    camY
-  };
-}, { passive: true });
-
-canvas.addEventListener('touchmove', (e) => {
-  if (!dragging || !dragStart) return;
-  const t = e.touches[0];
-  const rect = canvas.getBoundingClientRect();
-  const px = (t.clientX - rect.left) * (viewW / rect.width);
-  const py = (t.clientY - rect.top) * (viewH / rect.height);
-  camX = dragStart.camX - (px - dragStart.px) / PX;
-  camY = dragStart.camY + (py - dragStart.py) / PX;
-}, { passive: true });
-
-canvas.addEventListener('touchend', () => {
-  dragging = false;
-  dragStart = null;
-});
+canvas.addEventListener('lostpointercapture', () => { drag = null; });
 
 // ---------- Init ----------
 updateStreakUI();
-setupRound();
-requestAnimationFrame(loop);
+// On itch.io the game opens inside a frame, which may have no size yet. No level
+// fits in that, so wait for the real size before making the first one.
+function startGame() {
+  resizeCanvas();
+  if (!viewW || !viewH) {
+    requestAnimationFrame(startGame);
+    return;
+  }
+  setupRound();
+  requestAnimationFrame(loop);
+}
+startGame();
