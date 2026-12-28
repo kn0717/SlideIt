@@ -2,6 +2,12 @@
 const canvas = document.getElementById('graph');
 const ctx = canvas.getContext('2d');
 const panelEl = document.querySelector('.panel');
+let level = null;
+let running = false;
+let absorb = null;
+let failed = false;
+let ball = null;
+let portal = null;
 
 const COLORS = {
   thistle: '#cdb4db',
@@ -81,15 +87,9 @@ function toWorld(px, py) {
 }
 
 let round = 1;
-let level = null;
 let equationFn = null;
-let running = false;
-let ball = null;
-let portal = null;
 let gravity = 9.8;
 let onCurve = false;
-let absorb = null; // { startTime, duration, pose } while the cube is being pulled into the portal
-let failed = false; // missed the portal; the cube stays scared until the level restarts
 let ballAngle = 0; // cube tilt (radians) kept while airborne after leaving the curve
 
 // ---------- Equation parsing ----------
