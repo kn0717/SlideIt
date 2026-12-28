@@ -1,0 +1,35 @@
+# Node dependencies (trailer build tooling) — reinstall with `npm install`
+node_modules/
+
+# Godot editor cache and per-asset import metadata — regenerated on open
+.godot/
+*.import
+
+# Build/generated output — regenerate rather than track
+trailer/music.wav
+slide-it-itch.zip
+
+# Python
+__pycache__/
+*.pyc
+portfolio-assets/
+
+# Promotional/store-page material and the trailer build pipeline — kept
+# locally, not part of the game's code
+Slide It Poster.png
+Slide It Poster@2x.png
+Slide It Reel.mp4
+Slide It Trailer.mp4
+assets/ball.png
+assets/ball.webp
+assets/portal.webp
+itch-assets/
+screenshots/
+trailer/
+
+# an abandoned Godot port — this is the HTML game, not that
+project.godot
+scenes/
+
+# local tooling config, not part of the game
+.claude/
