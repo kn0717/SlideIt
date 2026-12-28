@@ -1,6 +1,7 @@
 // ---------- Setup ----------
 const canvas = document.getElementById('graph');
 const ctx = canvas.getContext('2d');
+const panelEl = document.querySelector('.panel');
 
 const COLORS = {
   thistle: '#cdb4db',
@@ -23,6 +24,13 @@ const COLORS = {
 // pixel ratio so lines and text stay sharp on high-DPI screens
 let viewW = 0;
 let viewH = 0;
+let cachedPanelRect = null;
+let cachedCanvasRect = null;
+
+function refreshLayoutRects() {
+  if (panelEl) cachedPanelRect = panelEl.getBoundingClientRect();
+  cachedCanvasRect = canvas.getBoundingClientRect();
+}
 
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
@@ -31,6 +39,18 @@ function resizeCanvas() {
   canvas.width = Math.round(viewW * dpr);
   canvas.height = Math.round(viewH * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  refreshLayoutRects();
+  // if the window shrinks or rotates before a run starts, keep the cube and
+  // portal inside the new visible play area
+  if (level && !running && !absorb && !failed) {
+    const b = playBounds();
+    const outOfView = (x, y) => Math.abs(x) > b.portalX || Math.abs(y) > b.portalY;
+    if (Math.abs(level.startX) > b.xMax || level.startY > b.yTop || level.startY < b.yBottom || outOfView(level.portalX, level.portalY) || isUnderPanel(level.startX, level.startY, CUBE_SIZE * 0.6) || isUnderPanel(level.portalX, level.portalY, PORTAL_RADIUS)) {
+      newLevel();
+      if (ball) { ball.x = level.startX; ball.y = level.startY; }
+      if (portal) { portal.x = level.portalX; portal.y = level.portalY; }
+    }
+  }
 }
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
@@ -40,8 +60,6 @@ const resetBtn = document.getElementById('resetBtn');
 const statusMsg = document.getElementById('statusMsg');
 const roundNumEl = document.getElementById('roundNum');
 
-const GRID_MIN = -1000;
-const GRID_MAX = 1000;
 const PX = 32; // pixels per unit, constant regardless of pan
 
 // camera center, in world units (where the view is currently looking)
@@ -63,6 +81,7 @@ function toWorld(px, py) {
 }
 
 let round = 1;
+let level = null;
 let equationFn = null;
 let running = false;
 let ball = null;
@@ -108,9 +127,31 @@ function compileEquation(raw) {
     throw new Error('Only numbers, x, + - * / ^ and brackets are allowed.');
   }
   let depth = 0;
-  for (const ch of expr) {
-    depth += ch === '(' ? 1 : ch === ')' ? -1 : 0;
-    if (depth < 0) throw new Error('There is an extra ")" in the equation.');
+  const fnStack = [];
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '#') {
+      const m = expr.slice(i).match(/^#([A-I])#\s*\(/);
+      if (m) {
+        fnStack.push({ depth, name: ALLOWED_FNS[m[1].charCodeAt(0) - 65] });
+        i += m[0].length - 1;
+        depth++;
+        continue;
+      }
+    }
+    if (ch === '(') depth++;
+    if (ch === ')') {
+      depth--;
+      if (depth < 0) throw new Error('There is an extra ")" in the equation.');
+      if (fnStack.length && fnStack[fnStack.length - 1].depth === depth) fnStack.pop();
+    }
+    if (ch === ',') {
+      const top = fnStack[fnStack.length - 1];
+      const allowedComma = top && top.depth === depth - 1 && (top.name === 'pow' || top.name === 'min' || top.name === 'max');
+      if (!allowedComma) {
+        throw new Error('Use a decimal point "." instead of "," — commas only work inside pow(), min() or max().');
+      }
+    }
   }
   if (depth > 0) throw new Error('A closing bracket ")" is missing.');
 
@@ -246,8 +287,8 @@ function drawAxisLabels(origin, xStart, xEnd, yStart, yEnd) {
 
   // the floating panel covers part of the canvas; a number that would land
   // under it is moved to the other side of its axis so it stays readable
-  const panelRect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
+  const panelRect = cachedPanelRect || panelEl.getBoundingClientRect();
+  const canvasRect = cachedCanvasRect || canvas.getBoundingClientRect();
   const hidden = (cx, cy, w, h) =>
     cx + w / 2 > panelRect.left - canvasRect.left &&
     cx - w / 2 < panelRect.right - canvasRect.left &&
@@ -419,8 +460,8 @@ function drawCurveLabel() {
   if (!equationText || !equationFn) return;
   const size = 20;
   const width = drawMath(equationText, 0, 0, size, { measureOnly: true });
-  const panelRect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
+  const panelRect = cachedPanelRect || panelEl.getBoundingClientRect();
+  const canvasRect = cachedCanvasRect || canvas.getBoundingClientRect();
   const underPanel = (x, y) =>
     x + width > panelRect.left - canvasRect.left && x < panelRect.right - canvasRect.left + 10 &&
     y + 8 > panelRect.top - canvasRect.top && y - size < panelRect.bottom - canvasRect.top + 10;
@@ -948,16 +989,13 @@ function randRange(min, max) {
 }
 
 // the current level's fixed start/portal positions, kept across retries
-let level = null;
-
 const START_Y = 7;
-const panelEl = document.querySelector('.panel');
 
 // true if world point (x, y) would be drawn under the floating panel,
 // assuming the camera is at the origin (as it is at the start of a level)
 function isUnderPanel(x, y, marginPx) {
-  const rect = panelEl.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
+  const rect = cachedPanelRect || panelEl.getBoundingClientRect();
+  const canvasRect = cachedCanvasRect || canvas.getBoundingClientRect();
   const sx = canvasRect.left + viewW / 2 + x * PX;
   const sy = canvasRect.top + viewH / 2 - y * PX;
   return (
@@ -1374,8 +1412,12 @@ syncSoundToggle();
 
 // ---------- Main menu ----------
 const startScreen = document.getElementById('startScreen');
+// keep the game panel out of tab/Enter focus while the main menu is covering it
+if (panelEl) panelEl.inert = true;
 document.getElementById('newGameBtn').addEventListener('click', () => {
   round = 1;
+  if (panelEl) panelEl.inert = false;
+  refreshLayoutRects();
   setupRound();
   startScreen.classList.add('is-leaving');
   setTimeout(() => {
@@ -1385,10 +1427,17 @@ document.getElementById('newGameBtn').addEventListener('click', () => {
   }, 250);
 });
 
+let sheetOpener = null;
 function openSheet(id) {
+  sheetOpener = document.activeElement;
   const sheet = document.getElementById(id);
   sheet.hidden = false;
   sheet.querySelector('button').focus();
+}
+function closeSheet(sheet) {
+  sheet.hidden = true;
+  if (sheetOpener && typeof sheetOpener.focus === 'function') sheetOpener.focus();
+  sheetOpener = null;
 }
 document.getElementById('creditsBtn').addEventListener('click', () => openSheet('creditsSheet'));
 // a page can only close a window it opened itself, so when that's refused
@@ -1398,13 +1447,11 @@ document.getElementById('quitBtn').addEventListener('click', () => {
   openSheet('quitSheet');
 });
 document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    btn.closest('.menu-sheet').hidden = true;
-  });
+  btn.addEventListener('click', () => closeSheet(btn.closest('.menu-sheet')));
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  document.querySelectorAll('.menu-sheet:not([hidden])').forEach((sheet) => { sheet.hidden = true; });
+  document.querySelectorAll('.menu-sheet:not([hidden])').forEach((sheet) => closeSheet(sheet));
 });
 
 // ---------- Drag to pan ----------
@@ -1440,9 +1487,10 @@ window.addEventListener('mouseup', () => {
 
 // touch support
 canvas.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1) { dragging = false; dragStart = null; return; }
   const t = e.touches[0];
   dragging = true;
-  const rect = canvas.getBoundingClientRect();
+  const rect = cachedCanvasRect || canvas.getBoundingClientRect();
   dragStart = {
     px: (t.clientX - rect.left) * (viewW / rect.width),
     py: (t.clientY - rect.top) * (viewH / rect.height),
@@ -1452,14 +1500,15 @@ canvas.addEventListener('touchstart', (e) => {
 }, { passive: true });
 
 canvas.addEventListener('touchmove', (e) => {
-  if (!dragging || !dragStart) return;
+  if (!dragging || !dragStart || e.touches.length !== 1) return;
+  e.preventDefault();
   const t = e.touches[0];
-  const rect = canvas.getBoundingClientRect();
+  const rect = cachedCanvasRect || canvas.getBoundingClientRect();
   const px = (t.clientX - rect.left) * (viewW / rect.width);
   const py = (t.clientY - rect.top) * (viewH / rect.height);
   camX = dragStart.camX - (px - dragStart.px) / PX;
   camY = dragStart.camY + (py - dragStart.py) / PX;
-}, { passive: true });
+}, { passive: false });
 
 canvas.addEventListener('touchend', () => {
   dragging = false;
@@ -1467,5 +1516,6 @@ canvas.addEventListener('touchend', () => {
 });
 
 // ---------- Init ----------
+refreshLayoutRects();
 setupRound();
 requestAnimationFrame(loop);

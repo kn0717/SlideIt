@@ -46,6 +46,7 @@ canvas {
   height: 100%;
   background: var(--paper);
   cursor: grab;
+  touch-action: none;
 }
 
 canvas:active {
