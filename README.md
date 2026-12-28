@@ -65,3 +65,8 @@ SlideIt/
 - **Design & code:** Kaustubh N
 - **Fonts:** Fredoka and STIX Two Text (Google Fonts)
 - **Sound:** Synthesized live with the Web Audio API
+
+## License
+
+Copyright © 2026 Kaustubh N — **All Rights Reserved**.
+No copying, modification, redistribution, or derivative works (commercial or non-commercial) are permitted without written permission. See [LICENSE](LICENSE).
