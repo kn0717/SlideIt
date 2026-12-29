@@ -23,16 +23,20 @@ A graph-equation physics puzzle game built with vanilla HTML, CSS, and JavaScrip
 
 ## How to Play
 
-1. **Type an equation** — start with a line like `-0.5x + 3`, or try a parabola like `0.2x^2 - 3`.
-2. **Press Start** — the cube drops onto your curve and slides toward the portal under physics.
-3. **Reach the portal** — your curve must pass under the cube and through the portal.
-4. **Explore** — drag the graph paper to pan around, or press **Reset** to restart the level.
+1. **Type an equation** for the cube's path, like `-x/3 + 2` or `0.2x^2 - 3`.
+2. **Mind the red circles** — your line has to pass through every one of them on its way to the portal.
+3. **Press Start** — the cube drops onto your line and slides, uphill or downhill, into the portal.
+4. **Stuck?** After 2 fails, **Hint** unlocks and marks where the line crosses the y-axis. **Reset** restarts the level.
 
 ## Features
 
+- **Guided tutorial** — a first level that shows where to type and what to press.
+- **Daily challenge** — one level a day, the same for everyone.
+- **Skins** — new cube colours and trails, unlocked by winning.
 - **Custom equation parser & live preview** — type math naturally with formatted `y = ...` typesetting.
 - **Physics-driven sliding** — numeric slope tracking, landing squash, motion trail, and momentum.
-- **Infinite pannable grid** — crisp high-DPI HTML5 Canvas rendering.
+- **Infinite pannable grid** — drag to look around, drawn on a crisp high-DPI HTML5 Canvas.
+- **Keyboard and small screens** — the whole game works without a mouse, adapts to phones, and respects reduced motion.
 - **Live-synthesized audio** — sound effects generated with the Web Audio API (with mute toggle).
 - **Zero build step** — pure HTML, CSS, and JavaScript.
 
@@ -42,7 +46,7 @@ A graph-equation physics puzzle game built with vanilla HTML, CSS, and JavaScrip
 python scripts/serve.py
 ```
 
-Pass an optional custom port (e.g. `python scripts/serve.py 3000`). Default port is `8780`.
+Pass an optional custom port (e.g. `python scripts/serve.py 3000`). Default port is `8780`. Only this computer can open it; add `--lan` to try the game on a phone on the same network.
 
 ## Project Structure
 
@@ -55,9 +59,9 @@ SlideIt/
 │   └── game.js         # Equation parser, renderer, physics, and Web Audio
 ├── scripts/
 │   └── serve.py        # Lightweight local no-cache HTTP server
-└── assets/
-    ├── demo.gif        # Gameplay preview animation
-    └── favicon.svg     # Cube mascot icon
+├── assets/             # Cube, portal, title art, menu video and README images
+└── vendor/
+    └── pixelfx/        # Pixel-art effects library (MIT)
 ```
 
 ## Credits
@@ -65,8 +69,9 @@ SlideIt/
 - **Design & code:** Kaustubh N
 - **Fonts:** Fredoka and STIX Two Text (Google Fonts)
 - **Sound:** Synthesized live with the Web Audio API
+- **Effects:** [pixelfx](vendor/pixelfx) by Patch and Hugo Duprez, MIT licence
 
 ## License
 
 Copyright © 2026 Kaustubh N — **All Rights Reserved**.
-No copying, modification, redistribution, or derivative works (commercial or non-commercial) are permitted without written permission. See [LICENSE](LICENSE).
+No copying, modification, redistribution, or derivative works (commercial or non-commercial) are permitted without written permission. See [LICENSE](LICENSE). The library in `vendor/pixelfx` keeps its own MIT licence.

@@ -1,7 +1,10 @@
 """Local dev server for Slide It !! that tells the browser never to cache, so
 edits to the HTML, CSS and JS show up on a normal refresh.
 
-Usage: python scripts/serve.py [port]   (default 8780)
+Usage: python scripts/serve.py [port] [--lan]   (default port 8780)
+
+Only this computer can open it. Add --lan to try the game on a phone: anyone on
+the same network can then open every file in the game's folder, so stop it afterwards.
 """
 import functools
 import http.server
@@ -18,6 +21,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
-port = int(sys.argv[1]) if len(sys.argv) > 1 else 8780
+args = sys.argv[1:]
+host = '' if '--lan' in args else '127.0.0.1'
+ports = [a for a in args if a != '--lan']
+port = int(ports[0]) if ports else 8780
 handler = functools.partial(NoCacheHandler, directory=ROOT)
-http.server.ThreadingHTTPServer(('', port), handler).serve_forever()
+http.server.ThreadingHTTPServer((host, port), handler).serve_forever()
